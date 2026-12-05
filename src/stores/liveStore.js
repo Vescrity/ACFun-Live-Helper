@@ -1223,57 +1223,31 @@ export const useLiveStore = defineStore("live", {
       }
     },
     async startDanmu({ restart = false } = {}) {
-      if (!this.userId) {
-        return
+      const userId = this.userId
+      const liveId = this.room.liveId || this.live.liveId
+      if (!userId || !liveId) {
+        return false
       }
+      const isCurrent = () => this.userId === userId && (this.room.liveId || this.live.liveId) === liveId
       if (restart) {
         try {
-          await this.request(BackendTypes.STOP_DANMU, { liverUID: Number(this.userId) })
+          await this.request(BackendTypes.STOP_DANMU, { liverUID: Number(userId) })
         } catch {
           // backend returns an error when nothing is subscribed yet — ignore
         }
       }
+      if (!isCurrent()) {
+        return false
+      }
       try {
-        const data = await this.request(BackendTypes.GET_DANMU, { liverUID: Number(this.userId) })
-        if (data && data.StreamInfo) {
-          const streamInfo = data.StreamInfo
-          const liveInfo = data.LiveInfo || data.liveInfo || {}
-          const displayInfo = liveInfo.displayInfo || liveInfo.DisplayInfo || streamInfo.displayInfo || streamInfo.DisplayInfo || {}
-          this.room.isLive = true
-          this.room.liveId = streamInfo.liveID || ""
-          this.live.liveId = this.room.liveId || this.live.liveId
-          this.live.isLive = true
-          this.markLiveTimerSeen(this.room.liveId)
-          this.live.streamName = streamInfo.streamName || this.live.streamName
-          const onlineCount = parseCount(displayInfo.watchingCount, displayInfo.WatchingCount)
-          if (onlineCount !== null) {
-            this.room.onlineCount = onlineCount
-          }
-          const likeCount = parseCount(displayInfo.likeCount, displayInfo.LikeCount)
-          if (likeCount !== null) {
-            this.room.likeCount = likeCount
-          }
-          const bananaCount = parseCount(liveInfo.allBananaCount, liveInfo.AllBananaCount, streamInfo.allBananaCount, streamInfo.AllBananaCount)
-          if (bananaCount !== null) {
-            this.room.bananaCount = bananaCount
-          }
-          await this.loadTranscodeInfo()
-          // 拿到 liveID 后异步拉取剪辑信息 + 当前剪辑权限开关，失败不阻塞弹幕监听
-          this.loadLiveCutInfo().catch(() => {})
-          this.loadLiveCutStatus().catch(() => {})
-        }
+        await this.request(BackendTypes.GET_DANMU, { liverUID: Number(userId) })
+        return isCurrent()
       } catch (error) {
         const message = formatError(error)
-        if (isAuthExpiredError(error) || message === AUTH_EXPIRED_MESSAGE) {
-          return
-        }
-        // "直播已关播 / 主播未开播" 是预期未开播态，不污染用户日志，仅写控制台。
-        const isOffline = /已关播|未开播|129004|380023/.test(message)
-        if (isOffline) {
-          console.info("[startDanmu]", message)
-        } else {
+        if (isCurrent() && !isAuthExpiredError(error) && !isNotLiveError(error)) {
           this.log(`弹幕监听未启动：${message}`)
         }
+        return false
       }
     },
     async stopDanmu() {
@@ -1287,6 +1261,22 @@ export const useLiveStore = defineStore("live", {
       }
     },
     handleDanmuMessage(message) {
+      if (message.type === BackendDanmuTypes.DANMU_STOP || message.type === BackendDanmuTypes.DANMU_STOP_ERROR) {
+        const userId = this.userId
+        if (!userId || Number(message.liverUID) !== Number(userId)) {
+          return
+        }
+        if (message.type === BackendDanmuTypes.DANMU_STOP_ERROR) {
+          this.log(`弹幕连接断开：${message.data?.error || "未知错误"}`)
+        }
+        const liveId = this.room.liveId || this.live.liveId
+        this.loadRoom().then((isLive) => {
+          if (isLive && this.userId === userId && this.room.liveId === liveId) {
+            return this.startDanmu()
+          }
+        }).catch((error) => this.log(`直播状态查询失败：${formatError(error)}`))
+        return
+      }
       let timelineChanged = false
       if (message.type === BackendDanmuTypes.DISPLAY_INFO && message.data) {
         const onlineCount = parseCount(message.data.watchingCount, message.data.WatchingCount)
@@ -1324,29 +1314,6 @@ export const useLiveStore = defineStore("live", {
           .filter((item) => amountValue(item.displaySendAmount) > 0)
           .sort((a, b) => amountValue(b.displaySendAmount) - amountValue(a.displaySendAmount))
       }
-      if (message.type === BackendDanmuTypes.DANMU_STOP) {
-        // 后端检测到主播关播会推 DANMU_STOP。
-        // 任何"还有 liveId 但还没记历史"的情况都触发自动收尾，避免漏记。
-        // handleAutoStop 内部自带防重入，多次触发只会清状态、不会重复写历史。
-        const liveId = this.live.liveId || this.room.liveId || this.summary.liveId
-        const needFinalize = !!liveId && !this.liveHistory.some((it) => it.liveId === liveId)
-        if (needFinalize) {
-          this.handleAutoStop("danmu stop").catch((error) => {
-            this.log(`自动关播收尾失败：${formatError(error)}`)
-          })
-        } else {
-          this.room.isLive = false
-        }
-      }
-      if (message.type === BackendDanmuTypes.DANMU_STOP_ERROR) {
-        const errorMessage = message.data?.error || "未知错误"
-        if (isAuthExpiredError(message)) {
-          this.handleAuthExpired("弹幕连接")
-          return
-        }
-        this.log(`弹幕错误：${errorMessage}`)
-      }
-
       const list = mapBackendDanmuMessage(message)
       const isRecent = message.type === BackendDanmuTypes.RECENT_COMMENT
       let newDanmakuCount = 0
@@ -1387,11 +1354,16 @@ export const useLiveStore = defineStore("live", {
       })
     },
     async loadRoom() {
-      if (!this.userId) {
-        return
+      const userId = this.userId
+      if (!userId) {
+        return false
       }
       try {
-        const info = await this.request(BackendTypes.GET_USER_LIVE_INFO, { userID: Number(this.userId) })
+        const info = await this.request(BackendTypes.GET_USER_LIVE_INFO, { userID: Number(userId) })
+        if (this.userId !== userId) {
+          return false
+        }
+        const previousLiveId = this.room.liveId || this.live.liveId
         this.room.isLive = Boolean(info.liveID)
         this.room.liveId = info.liveID || ""
         this.room.onlineCount = info.onlineCount || 0
@@ -1405,6 +1377,9 @@ export const useLiveStore = defineStore("live", {
           this.markLiveTimerSeen(info.liveID)
           this.pushLiveTimelinePoint()
           this.persist()
+          if (info.liveID !== previousLiveId) {
+            this.startDanmu()
+          }
           await this.loadWatchingList()
         } else {
           // GET_USER_LIVE_INFO 返回空 liveID → 主播未在直播。
@@ -1423,8 +1398,10 @@ export const useLiveStore = defineStore("live", {
             this.live.liveId = ""
           }
         }
+        return Boolean(info.liveID)
       } catch (error) {
         this.log(`直播间信息获取失败：${formatError(error)}`)
+        return false
       }
     },
     async loadWatchingList() {
@@ -1933,14 +1910,13 @@ export const useLiveStore = defineStore("live", {
       await this.loadRoom()
     },
     // 任意自动检测到关播的路径都走这里收尾：
-    //   - DANMU_STOP 弹幕事件
     //   - loadRoom 看到 GET_USER_LIVE_INFO 返回 liveID 为空
     //   - loadLiveStatus 看到 "未开播/已关播" 错误
     // 与 stopLive 不同：不向后端调 STOP_LIVE，但仍要 finishLiveTimer + persistLiveRecord
     // + 异步 loadSummary / stopDanmu / 可选 stopObsStream。
     //
     // 防重入：基于 liveHistory 是否已包含该 liveId 判重，重复触发只清状态不再写历史。
-    async handleAutoStop(reason = "danmu stop") {
+    async handleAutoStop(reason) {
       const liveId = this.live.liveId || this.room.liveId || this.summary.liveId
       if (!liveId) {
         this.live.isLive = false
