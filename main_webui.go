@@ -37,17 +37,21 @@ func main() {
 	if err := app.setupLogFile(); err != nil {
 		log.Printf("failed to setup log file: %v", err)
 	}
+	defer app.closeLogFile()
 	log.Printf("==== ACFun Live Helper (WebUI) started; os=%s arch=%s ====", runtime.GOOS, runtime.GOARCH)
 
+	if err := app.startBackend(); err != nil {
+		log.Fatalf("无法启动内嵌后端: %v", err)
+	}
+	defer app.stopBackend()
 	if err := app.startOverlayServer(); err != nil {
 		log.Printf("failed to start danmaku overlay server: %v", err)
 	}
-	if err := app.startBackend(); err != nil {
-		log.Printf("failed to start embedded acfunlive-backend: %v", err)
-	}
+	defer app.stopOverlayServer(context.Background())
 
-	app.stopStatsChan = make(chan struct{})
 	go app.trackSystemStats()
+	defer close(app.stopStatsChan)
+	defer app.cancel()
 
 	// HTTP 服务：前端静态文件 + API
 	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(*port)))
@@ -64,7 +68,7 @@ func main() {
 
 	// /mini 路由：模拟 mini 悬浮窗模式，让前端 isMiniMode 返回 true
 	mux.HandleFunc("/mini", func(w http.ResponseWriter, r *http.Request) {
-		data, err := webuiAssets.ReadFile("dist/index.html")
+		data, err := embeddedAssets.ReadFile("dist/index.html")
 		if err != nil {
 			http.NotFound(w, r)
 			return
@@ -75,7 +79,7 @@ func main() {
 
 	// Serve embedded dist/ frontend (built via npm run build, embedded at compile time).
 	// No runtime dependency on disk directories.
-	mux.Handle("/", webuiRootHandler())
+	mux.Handle("/", http.FileServer(http.FS(frontendFS)))
 
 	addr := listener.Addr().String()
 	server := &http.Server{
@@ -86,25 +90,23 @@ func main() {
 	log.Printf("WebUI started at http://%s", addr)
 	openBrowser(fmt.Sprintf("http://%s", addr))
 
-	// 优雅退出
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	signalCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stopSignals()
+	serveDone := make(chan error, 1)
 	go func() {
-		<-sigCh
-		log.Println("Shutting down...")
-		app.cancel()
-		if app.stopStatsChan != nil {
-			close(app.stopStatsChan)
+		serveDone <- server.Serve(listener)
+	}()
+	select {
+	case err := <-serveDone:
+		if err != http.ErrServerClosed {
+			log.Printf("WebUI stopped: %v", err)
 		}
-		app.stopOverlayServer(context.Background())
+	case <-signalCtx.Done():
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer shutdownCancel()
-		_ = server.Shutdown(shutdownCtx)
-		app.closeLogFile()
-	}()
-
-	if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
-		log.Fatal(err)
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			_ = server.Close()
+		}
 	}
 }
 

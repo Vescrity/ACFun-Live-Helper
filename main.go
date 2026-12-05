@@ -3,7 +3,6 @@
 package main
 
 import (
-	"embed"
 	"flag"
 	"log"
 	"os"
@@ -16,9 +15,6 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 )
-
-//go:embed all:dist
-var assets embed.FS
 
 func main() {
 	profileName := flag.String("profile", defaultProfileName, "configuration profile")
@@ -40,6 +36,18 @@ func main() {
 	}
 
 	app := NewApp(selectedProfile, isMini)
+	if isMini {
+		app.backendPort, err = strconv.Atoi(os.Getenv("ACLIVE_PARENT_BACKEND_PORT"))
+		if err != nil || app.backendPort < 1 || app.backendPort > 65535 {
+			log.Fatal("悬浮窗未取得主实例的后端地址")
+		}
+		app.overlayURL = os.Getenv("ACLIVE_PARENT_OVERLAY_URL")
+	} else {
+		if err := app.startBackend(); err != nil {
+			log.Fatalf("无法启动内嵌后端: %v", err)
+		}
+		defer app.stopBackend()
+	}
 
 	appTitle := "AcFun Live Helper"
 	appWidth := 1320
@@ -82,7 +90,7 @@ func main() {
 		Frameless:        true,
 		BackgroundColour: bgColour,
 		AssetServer: &assetserver.Options{
-			Assets: assets,
+			Assets: frontendFS,
 		},
 		OnStartup:  app.startup,
 		OnShutdown: app.shutdown,

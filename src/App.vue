@@ -508,16 +508,10 @@
             <div class="panel-head">
               <h3>后端连接</h3>
             </div>
-            <label class="block-label">
-              <span>Backend WebSocket</span>
-              <div class="inline-input">
-                <input v-model="store.backendUrl" placeholder="ws://localhost:15368/" @change="store.persist" />
-                <button class="command" :disabled="store.connected" @click="run(() => store.connect(), '连接成功')">
-                  <component :is="store.connected ? CheckCircle : PlugZap" :size="16" />
-                  <span>{{ store.connected ? "已连接" : "连接" }}</span>
-                </button>
-              </div>
-            </label>
+            <button class="command" :disabled="store.connected" @click="run(() => store.connect(), '连接成功')">
+              <component :is="store.connected ? CheckCircle : PlugZap" :size="16" />
+              <span>{{ store.connected ? "已连接" : "连接内嵌后端" }}</span>
+            </button>
             <dl class="stats-grid">
               <div><dt>用户</dt><dd>{{ store.userName || "未登录" }}</dd></div>
               <div><dt>UID</dt><dd>{{ store.userId || "-" }}</dd></div>
@@ -2056,7 +2050,6 @@ async function sendFloatComment() {
 
 function buildFloatRuntimeState() {
   return {
-    backendUrl: store.backendUrl,
     tokenInfo: store.tokenInfo,
     userId: store.userId,
     userName: store.userName,
@@ -2073,9 +2066,6 @@ function buildFloatRuntimeState() {
 function applyFloatRuntimeState(state) {
   if (!state || typeof state !== "object") {
     return
-  }
-  if (state.backendUrl) {
-    store.backendUrl = state.backendUrl
   }
   if (state.tokenInfo) {
     store.tokenInfo = state.tokenInfo
@@ -3192,12 +3182,7 @@ async function initializeNativeRuntime() {
   }).catch(() => {})
 
   if (backendPortResult.status === "fulfilled" && Number(backendPortResult.value)) {
-    const backendUrl = `ws://127.0.0.1:${Number(backendPortResult.value)}/`
-    if (shouldUseEmbeddedBackend(store.backendUrl) && store.backendUrl !== backendUrl) {
-      store.backendUrl = backendUrl
-      store.persist()
-      store.log(`已切换到内置后端：${backendUrl}`)
-    }
+    store.backendUrl = `ws://127.0.0.1:${Number(backendPortResult.value)}/`
   }
 
   if (overlayUrlResult.status === "fulfilled") {
@@ -3208,15 +3193,6 @@ async function initializeNativeRuntime() {
 
   if (logPathResult.status === "fulfilled") {
     logPath.value = logPathResult.value || ""
-  }
-}
-
-function shouldUseEmbeddedBackend(url) {
-  try {
-    const { hostname } = new URL(url)
-    return ["", "localhost", "127.0.0.1", "::1", "[::1]"].includes(hostname)
-  } catch {
-    return true
   }
 }
 
@@ -3608,7 +3584,6 @@ async function openLogs() {
 function makeDanmakuOverlayUrl() {
   const base = new URL(overlayBaseUrl.value || "danmaku-overlay.html", window.location.href)
   const params = new URLSearchParams()
-  params.set("backendUrl", store.backendUrl)
   params.set("liverUID", store.userId || "")
   params.set("token", encodeBase64Url(store.tokenInfo || {}))
   params.set("style", encodeBase64Url(store.overlay))
