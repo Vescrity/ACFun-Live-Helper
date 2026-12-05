@@ -47,6 +47,9 @@ type App struct {
 	memPercent       float64
 	stopStatsChan    chan struct{}
 	isMini           bool
+	miniMu           sync.Mutex
+	miniProcess      *exec.Cmd
+	miniClosing      bool
 }
 
 type overlaySSEClient struct {
@@ -150,21 +153,6 @@ func (a *App) OpenLogFolder() error {
 		return exec.Command("open", folder).Start()
 	}
 	return exec.Command("xdg-open", folder).Start()
-}
-
-func (a *App) SetSharedFloatState(payload string) error {
-	if a.isMini {
-		return errors.New("悬浮窗不能更新主窗口状态")
-	}
-	return replaceProfileFile(filepath.Join(a.profile.dir, "float-display.json"), []byte(payload))
-}
-
-func (a *App) GetSharedFloatState() string {
-	data, err := os.ReadFile(filepath.Join(a.profile.dir, "float-display.json"))
-	if err != nil {
-		return ""
-	}
-	return string(data)
 }
 
 // ========== 共享业务逻辑：封面图 ==========

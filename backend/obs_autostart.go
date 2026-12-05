@@ -234,6 +234,7 @@ func (s *Server) commitAutoStart(job *obsStartJob, upstream obsBroadcastSource) 
 		liveID, err = job.options.start(upstream, job.streamName)
 		if err == nil {
 			job.account.obsLive = obsLiveOutput{liveID: liveID, outputID: job.outputID}
+			s.mini.observe(job.account, liveID, nil)
 		}
 		return err
 	})

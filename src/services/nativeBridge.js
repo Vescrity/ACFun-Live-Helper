@@ -116,10 +116,10 @@ export async function getOverlayBaseUrl() {
   return typeof data === 'string' ? data : ""
 }
 
-export async function getBackendURL() {
+export async function getBackendURL({ mini = false } = {}) {
   const app = wailsApp()
   if (app && app.GetBackendURL) return app.GetBackendURL()
-  return (await apiGet('/backend-url')) || ""
+  return (await apiGet(mini ? '/backend-url?view=mini' : '/backend-url')) || ""
 }
 
 export async function getLogPath() {
@@ -206,18 +206,6 @@ export async function launchMiniWindow() {
   if (app && app.LaunchMiniWindow) return app.LaunchMiniWindow()
   // WebUI: 前端直接在新标签页打开 /mini
   window.open('/mini', '_blank', 'noopener,noreferrer')
-}
-
-export async function setSharedFloatState(payload) {
-  const app = wailsApp()
-  if (app && app.SetSharedFloatState) return app.SetSharedFloatState(payload)
-  apiPost('/float-state', payload)
-}
-
-export async function getSharedFloatState() {
-  const app = wailsApp()
-  if (app && app.GetSharedFloatState) return app.GetSharedFloatState()
-  return (await apiGet('/float-state'))?.state || ""
 }
 
 export async function broadcastOverlayStyle(payload) {

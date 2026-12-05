@@ -4,6 +4,7 @@ import {
   BackendDanmuTypes,
   BackendTypes,
   LegacyDanmuTypes,
+  isDuplicateDanmaku,
   mapBackendDanmuMessage,
   normalizeGuardianList,
   normalizeManager,
@@ -1242,7 +1243,7 @@ export const useLiveStore = defineStore("live", {
       const isRecent = message.type === BackendDanmuTypes.RECENT_COMMENT
       let newDanmakuCount = 0
       list.forEach((item) => {
-        if (!this.isDuplicateDanmaku(item)) {
+        if (!isDuplicateDanmaku(this.room.danmakuList, item)) {
           this.room.danmakuList.unshift(item)
           newDanmakuCount += 1
           if (!isRecent && this.tts.enabled) {
@@ -1260,22 +1261,6 @@ export const useLiveStore = defineStore("live", {
       if (timelineChanged || newDanmakuCount) {
         this.pushLiveTimelinePoint()
       }
-    },
-    isDuplicateDanmaku(item) {
-      const itemTime = Number(item.time || 0)
-      return this.room.danmakuList.some((old) => {
-        if (old.id === item.id) {
-          return true
-        }
-        if (old.type !== item.type || old.content !== item.content) {
-          return false
-        }
-        if (Number(old.userId || 0) !== Number(item.userId || 0)) {
-          return false
-        }
-        const oldTime = Number(old.time || 0)
-        return oldTime && itemTime && Math.abs(oldTime - itemTime) <= 3
-      })
     },
     async loadRoom() {
       const session = this.getLiveSession()

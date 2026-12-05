@@ -28,6 +28,14 @@ func registerWebUIHandlers(mux *http.ServeMux, app *App) func() {
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
+		if r.URL.Query().Get("view") == "mini" {
+			if app.backendServer == nil {
+				http.Error(w, "主实例未启动", http.StatusServiceUnavailable)
+				return
+			}
+			writeJSON(w, app.backendServer.MiniURL())
+			return
+		}
 		writeJSON(w, app.GetBackendURL())
 	})
 	closePlayback := registerWebPlayback(mux, app)
@@ -59,7 +67,6 @@ func registerWebUIHandlers(mux *http.ServeMux, app *App) func() {
 	}))
 
 	mux.HandleFunc("/api/log-path", jsonHandler(func() any { return map[string]string{"path": app.GetLogPath()} }))
-	mux.HandleFunc("/api/float-state", floatStateHandler(app))
 	mux.HandleFunc("/api/state", stateHandler(app))
 
 	mux.HandleFunc("/api/copy-text", methodHandler("POST", func(w http.ResponseWriter, r *http.Request) {
@@ -147,21 +154,6 @@ func methodHandler(method string, fn http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		fn(w, r)
-	}
-}
-
-func floatStateHandler(app *App) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case "GET":
-			writeJSON(w, map[string]string{"state": app.GetSharedFloatState()})
-		case "POST":
-			body, _ := io.ReadAll(r.Body)
-			_ = app.SetSharedFloatState(string(body))
-			w.WriteHeader(http.StatusOK)
-		default:
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		}
 	}
 }
 

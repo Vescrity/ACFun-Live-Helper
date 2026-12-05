@@ -131,22 +131,25 @@ func (a *App) DownloadPlaybackToFile(userID, liveID, suggestedName string) (stri
 
 // ========== Wails Mini 窗口管理 ==========
 
-var miniCmd *exec.Cmd
-
 func (a *App) closeMiniWindow() {
-	if miniCmd == nil || miniCmd.Process == nil {
-		return
+	a.miniMu.Lock()
+	a.miniClosing = true
+	cmd := a.miniProcess
+	a.miniMu.Unlock()
+	if cmd != nil {
+		if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			log.Printf("[Wails] failed to close mini window process: %v", err)
+		}
 	}
-	if err := miniCmd.Process.Kill(); err != nil {
-		log.Printf("[Wails] failed to close mini window process: %v", err)
-		return
-	}
-	log.Printf("[Wails] Mini window process killed on main shutdown")
 }
 
 func (a *App) LaunchMiniWindow() error {
-	if miniCmd != nil {
-		log.Printf("[Wails] Mini window is already running, skip launching duplicate instance")
+	a.miniMu.Lock()
+	defer a.miniMu.Unlock()
+	if a.isMini || a.backendServer == nil || a.miniClosing {
+		return errors.New("悬浮窗只能从运行中的主窗口打开")
+	}
+	if a.miniProcess != nil {
 		return nil
 	}
 
@@ -177,19 +180,20 @@ func (a *App) LaunchMiniWindow() error {
 		"ACLIVE_MINI_TOKEN_FILE="+tokenFile.Name(),
 		"ACLIVE_PARENT_PID="+strconv.Itoa(os.Getpid()),
 		"ACLIVE_PARENT_BACKEND_URL="+a.backendServer.MiniURL(),
-		"ACLIVE_PARENT_OVERLAY_URL="+a.overlayURL,
 	)
 	if err := cmd.Start(); err != nil {
 		_ = os.Remove(tokenFile.Name())
 		return err
 	}
 
-	miniCmd = cmd
+	a.miniProcess = cmd
 
 	go func() {
 		_ = cmd.Wait()
-		miniCmd = nil
-		log.Printf("[Wails] Mini window process exited")
+		_ = os.Remove(tokenFile.Name())
+		a.miniMu.Lock()
+		a.miniProcess = nil
+		a.miniMu.Unlock()
 	}()
 
 	return nil

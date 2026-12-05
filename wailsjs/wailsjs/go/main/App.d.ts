@@ -20,8 +20,6 @@ export function GetNetworkDelay():Promise<number>;
 
 export function GetOverlayBaseUrl():Promise<string>;
 
-export function GetSharedFloatState():Promise<string>;
-
 export function GetSystemFonts():Promise<Array<string>>;
 
 export function GetSystemStats():Promise<main.SystemStatsResult>;
@@ -47,7 +45,5 @@ export function SetAlwaysOnTop(arg1:boolean):Promise<void>;
 export function SetMouseClickThrough(arg1:boolean):Promise<void>;
 
 export function SetMouseClickThroughHotkey(arg1:number,arg2:number):Promise<void>;
-
-export function SetSharedFloatState(arg1:string):Promise<void>;
 
 export function SetWindowSize(arg1:number,arg2:number):Promise<void>;

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -82,6 +83,7 @@ type Server struct {
 	loadCredential  func() ([]byte, error)
 	saveCredential  func([]byte) error
 	obs             *obsController
+	mini            miniView
 }
 
 // Start binds the loopback listener before returning the server to the caller.
@@ -228,6 +230,7 @@ func (server *Server) wsHandler(w http.ResponseWriter, r *http.Request) {
 		c:          c,
 		remoteAddr: c.RemoteAddr().String(),
 		server:     server,
+		isMini:     mini,
 	}
 	_ = c.SetReadDeadline(time.Now().Add(idleTimeout))
 	c.SetPongHandler(func(string) error {
@@ -239,26 +242,31 @@ func (server *Server) wsHandler(w http.ResponseWriter, r *http.Request) {
 	defer conn.debug("WebSocket connection close")
 	conn.debug("WebSocket connection open")
 
-	forward_ch, err := server_ch.Sub()
-	if err != nil {
-		conn.debug("Server's main channel has been killed")
-		return
-	}
-	defer server_ch.Unsub(forward_ch)
-
 	var pool fastjson.ParserPool
 	var msg []byte
-	var clientID string
+	var clientID atomic.Value
+	clientID.Store("")
 	// map(int64, *acLive)
 	acMap := new(sync.Map)
 
-	go func() {
-		for {
-			msg, ok := <-forward_ch
-			if ok {
+	if mini {
+		c.SetReadLimit(16 << 10)
+		if err := server.mini.attach(ctx, conn); err != nil {
+			return
+		}
+	} else {
+		forwardCh, err := server_ch.Sub()
+		if err != nil {
+			conn.debug("Server's main channel has been killed")
+			return
+		}
+		defer server_ch.Unsub(forwardCh)
+		go func() {
+			for msg := range forwardCh {
+				id := clientID.Load().(string)
 				switch msg := msg.(type) {
 				case *forwardMsg:
-					if msg.clientID == "" || msg.clientID == clientID {
+					if msg.clientID == "" || msg.clientID == id {
 						data, err := json.Marshal(msg)
 						if err != nil {
 							conn.debug("Forward message error: cannot marshal to json: %+v", msg)
@@ -268,15 +276,13 @@ func (server *Server) wsHandler(w http.ResponseWriter, r *http.Request) {
 						}
 					}
 				case *broadcastMsg:
-					if msg.clientID == "" || msg.clientID == clientID {
+					if msg.clientID == "" || msg.clientID == id {
 						go conn.send(msg.Message)
 					}
 				}
-			} else {
-				break
 			}
-		}
-	}()
+		}()
+	}
 
 	for {
 		_, msg, err = c.ReadMessage()
@@ -303,7 +309,7 @@ func (server *Server) wsHandler(w http.ResponseWriter, r *http.Request) {
 			conn.debugAll("Receive message type %d", reqType)
 		}
 		if mini && reqType != heartbeatType && reqType != sendCommentType {
-			_ = conn.send(fmt.Sprintf(respErrJSON, reqType, quote(reqID), invalidReqType, quote("悬浮窗仅支持发送弹幕")))
+			_ = conn.send(fmt.Sprintf(respErrJSON, reqType, quote(reqID), invalidReqType, quote("悬浮窗仅支持查看直播间和发送弹幕")))
 			pool.Put(p)
 			continue
 		}
@@ -330,13 +336,13 @@ func (server *Server) wsHandler(w http.ResponseWriter, r *http.Request) {
 			}()
 			pool.Put(p)
 		case setClientIDType:
-			clientID = string(v.GetStringBytes("data", "clientID"))
+			clientID.Store(string(v.GetStringBytes("data", "clientID")))
 			go conn.send(fmt.Sprintf(respNoDataJSON, setClientIDType, quote(reqID)))
 			pool.Put(p)
 		case requestForwardDataType:
 			msg := new(forwardMsg)
 			msg.requestID = reqID
-			msg.SourceID = clientID
+			msg.SourceID = clientID.Load().(string)
 			msg.clientID = string(v.GetStringBytes("data", "clientID"))
 			msg.Message = string(v.GetStringBytes("data", "message"))
 			go func() {

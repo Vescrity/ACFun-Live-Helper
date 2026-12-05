@@ -43,9 +43,19 @@ func (s *Server) loadSession() (*session, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.installSession(client)
+	return s.session, nil
+}
+
+func (s *Server) installSession(client *acfundanmu.AcFunLive) {
+	if client == nil {
+		s.session = nil
+		s.mini.changeAccount(nil, "")
+		return
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.session = &session{client: client, ctx: ctx, cancel: cancel}
-	return s.session, nil
+	s.mini.changeAccount(s.session, s.session.userID())
 }
 
 func (s *Server) setSession(client *acfundanmu.AcFunLive) {
@@ -55,12 +65,8 @@ func (s *Server) setSession(client *acfundanmu.AcFunLive) {
 			s.obs.cancelAutoStart("AcFun 登录会话已变化")
 		}
 	}
-	s.session = nil
 	s.sessionRevision++
-	if client != nil {
-		ctx, cancel := context.WithCancel(context.Background())
-		s.session = &session{client: client, ctx: ctx, cancel: cancel}
-	}
+	s.installSession(client)
 }
 
 func (conn *wsConn) acceptLogin(ctx context.Context, revision uint64, client *acfundanmu.AcFunLive, kind int, reqID string) string {
@@ -136,6 +142,10 @@ func (conn *wsConn) handleSessionCommand(ctx context.Context, cancel context.Can
 			reply(stopDanmu(subscriptions, uid, reqID))
 		}
 	case sendCommentType:
+		if conn.isMini && (uid != account.client.GetUserID() || !s.mini.canComment(account, string(v.GetStringBytes("data", "liveID")))) {
+			fail(invalidReqData, "当前直播间已变更或状态待确认，请稍后再发送")
+			return
+		}
 		if entry, ok := subscriptions.Load(uid); ok {
 			subscription := entry.(*danmuSubscription)
 			select {
@@ -152,11 +162,14 @@ func (conn *wsConn) handleSessionCommand(ctx context.Context, cancel context.Can
 	default:
 		if handle, ok := cmdDispatch[kind]; ok {
 			switch {
-			case s.obs != nil && (kind == startLiveType || kind == stopLiveType || kind == getLiveStatusType ||
-				(kind == getUserLiveInfoType && v.GetInt64("data", "userID") == ac.ac.GetUserID())):
-				outputID := s.obs.status().OutputID
+			case kind == startLiveType || kind == stopLiveType || kind == getLiveStatusType ||
+				(kind == getUserLiveInfoType && v.GetInt64("data", "userID") == ac.ac.GetUserID()):
+				var outputID uint64
+				if s.obs != nil {
+					outputID = s.obs.status().OutputID
+				}
 				response := handle(ac, v, reqID)
-				s.observeOBSScene(account, kind, string(v.GetStringBytes("data", "liveID")), outputID, response)
+				s.observeBroadcastReply(account, kind, string(v.GetStringBytes("data", "liveID")), outputID, response)
 				reply(response)
 			default:
 				reply(handle(ac, v, reqID))
