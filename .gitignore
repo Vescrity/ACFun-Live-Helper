@@ -64,8 +64,10 @@ lerna-debug.log*
 *.md
 *.txt
 
-# Do not ignore tracked project documentations to allow tools editing
+# Project documentation
 !README.md
+!/CONTRIBUTING.md
+!/docs/product-requirements.md
 !LICENSE
 
 # Backup / build artifacts
