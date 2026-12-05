@@ -2,6 +2,8 @@ name: Release
 
 on:
   push:
+    branches:
+      - ci/webui-platform-build
     tags:
       - "v*"
   workflow_dispatch:
@@ -12,7 +14,7 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -81,15 +83,14 @@ jobs:
             goarch: amd64
           - goos: linux
             goarch: arm64
-          # TODO: Windows / macOS 构建失败待修复，恢复时取消注释。
-          # - goos: windows
-          #   goarch: amd64
-          # - goos: windows
-          #   goarch: arm64
-          # - goos: darwin
-          #   goarch: amd64
-          # - goos: darwin
-          #   goarch: arm64
+          - goos: windows
+            goarch: amd64
+          - goos: windows
+            goarch: arm64
+          - goos: darwin
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
     steps:
       - uses: actions/checkout@v4
 
@@ -127,14 +128,18 @@ jobs:
           cp "out/aclivehelper-webui${EXT}" "$STAGE/"
 
           if [[ "$GOOS" == "windows" ]]; then
-            (cd "$STAGE" && zip -q -r "${GITHUB_WORKSPACE}/${PKG}.zip" .)
-            sha256sum "${PKG}.zip" > "${PKG}.zip.sha256"
-            echo "ASSET=${PKG}.zip" >> "$GITHUB_ENV"
+            ASSET="${PKG}.zip"
+            (cd "$STAGE" && zip -q "${GITHUB_WORKSPACE}/${ASSET}" "aclivehelper-webui${EXT}")
+            unzip -tq "$ASSET"
           else
-            tar -czf "${PKG}.tar.gz" -C "$STAGE" .
-            sha256sum "${PKG}.tar.gz" > "${PKG}.tar.gz.sha256"
-            echo "ASSET=${PKG}.tar.gz" >> "$GITHUB_ENV"
+            ASSET="${PKG}.tar.gz"
+            tar -czf "$ASSET" -C "$STAGE" "aclivehelper-webui${EXT}"
+            tar -tzf "$ASSET"
           fi
+
+          sha256sum "$ASSET" > "${ASSET}.sha256"
+          sha256sum -c "${ASSET}.sha256"
+          echo "ASSET=${ASSET}" >> "$GITHUB_ENV"
 
           rm -rf "$STAGE" out
 
@@ -219,6 +224,8 @@ jobs:
   release:
     name: Publish Release
     if: ${{ github.ref_type == 'tag' }}
+    permissions:
+      contents: write
     needs:
       - prepare
       - build-webui

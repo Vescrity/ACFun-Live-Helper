@@ -3,6 +3,7 @@
 package main
 
 import (
+	"os/exec"
 	"sort"
 	"strings"
 	"syscall"
@@ -10,6 +11,28 @@ import (
 
 	"golang.org/x/sys/windows/registry"
 )
+
+type sysStatsState struct {
+	idle, kernel, user FILETIME
+	hasSample          bool
+}
+
+func newSysStatsState() *sysStatsState {
+	return &sysStatsState{}
+}
+
+func (s *sysStatsState) collect() (cpu, mem float64) {
+	idle, kernel, user, err := getSystemTimes()
+	if err == nil {
+		if s.hasSample {
+			cpu = calculateCPULoad(s.idle, s.kernel, s.user, idle, kernel, user)
+		}
+		s.idle, s.kernel, s.user = idle, kernel, user
+		s.hasSample = true
+	}
+	mem, _ = getSystemMemoryUsage()
+	return cpu, mem
+}
 
 // readWindowsFontRegistry reads installed font names from the Windows registry.
 func readWindowsFontRegistry(root registry.Key, fonts map[string]struct{}) {

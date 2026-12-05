@@ -19,7 +19,7 @@ WebUI 模式下以本地 HTTP 服务运行，自动打开系统浏览器，**无
 
 > **当前版本**：`v1.1.1` — [前往 Releases 下载](https://github.com/Vescrity/ACFun-Live-Helper/releases/latest)
 >
-> 预编译产物由 GitHub Actions 自动构建，覆盖 Linux / Windows / macOS（amd64 & arm64）。
+> `v1.1.1` 提供 Linux amd64 与 arm64 预编译产物。后续标签发布会构建 Linux、Windows 和 macOS 的 WebUI 产物。
 
 ---
 
@@ -84,6 +84,7 @@ WebUI 模式下以本地 HTTP 服务运行，自动打开系统浏览器，**无
 
 ### 系统
 - CPU / 内存 / 网络延迟实时监控
+- macOS WebUI 使用内置字体列表，CPU 和内存读数暂显示为 `0`。
 - GitHub Release 更新检查：发现新版本时提示并打开 Releases 页面，**不自动下载或安装**
 - 内置日志面板，支持打开日志文件夹快速排错
 - 内嵌 `acfunlive-backend`，无需单独启动 / 配置后端
@@ -297,7 +298,7 @@ Wails 构建产物默认位于 `build/bin/ACFun Live Helper.exe`。
 - 最新版本：<https://github.com/Vescrity/ACFun-Live-Helper/releases/latest>
 - 全部版本：<https://github.com/Vescrity/ACFun-Live-Helper/releases>
 
-每个版本提供 WebUI 单文件产物，覆盖 Linux / Windows / macOS 的 amd64 与 arm64：
+`v1.1.1` 的附件包含 Linux amd64 与 arm64。后续标签发布计划提供以下 WebUI 单文件产物，各覆盖 amd64 与 arm64：
 
 | 平台 | 产物 |
 |------|------|
