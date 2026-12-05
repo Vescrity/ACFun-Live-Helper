@@ -123,6 +123,23 @@ type danmuSubscription struct {
 	err    error
 }
 
+func (server *Server) publishOverlay(subscription *danmuSubscription, message string) {
+	if server.onDanmu == nil {
+		return
+	}
+	server.overlayMu.Lock()
+	defer server.overlayMu.Unlock()
+	if subscription.ctx.Err() != nil {
+		return
+	}
+	if server.overlay == nil || server.overlay.ctx.Err() != nil {
+		server.overlay = subscription
+	}
+	if server.overlay == subscription {
+		server.onDanmu(message)
+	}
+}
+
 func (conn *wsConn) getDanmu(ctx context.Context, cancel context.CancelFunc, acMap *sync.Map, uid int64, reqID string) {
 	subCtx, subCancel := context.WithCancel(ctx)
 	subscription := &danmuSubscription{ctx: subCtx, cancel: subCancel, ready: make(chan struct{})}
@@ -155,8 +172,11 @@ func (conn *wsConn) replyDanmuStart(subscription *danmuSubscription, uid int64, 
 func (conn *wsConn) runDanmu(subscription *danmuSubscription, cancel context.CancelFunc, acMap *sync.Map, uid int64, reqID string) {
 	defer acMap.CompareAndDelete(uid, subscription)
 	defer subscription.cancel()
+	var ownRoom bool
 	if account, ok := acMap.Load(0); ok {
-		client, err := setLiverUIDWithRetry(subscription.ctx, account.(*acLive).ac, uid)
+		accountClient := account.(*acLive).ac
+		ownRoom = accountClient.GetUserID() == uid
+		client, err := setLiverUIDWithRetry(subscription.ctx, accountClient, uid)
 		subscription.err = err
 		if err == nil {
 			subscription.client = &acLive{conn: conn, ac: client}
@@ -169,6 +189,16 @@ func (conn *wsConn) runDanmu(subscription *danmuSubscription, cancel context.Can
 		return
 	}
 	ac := subscription.client
+	forward := func(kind int, data string) error {
+		if subscription.ctx.Err() != nil {
+			return nil
+		}
+		message := fmt.Sprintf(danmuJSON, uid, kind, data)
+		if ownRoom && conn.server != nil {
+			conn.server.publishOverlay(subscription, message)
+		}
+		return conn.send(message)
+	}
 
 	errCh := make(chan error, 100)
 	likeInfo, err := ac.ac.GetUserLiveInfo(uid)
@@ -194,7 +224,7 @@ func (conn *wsConn) runDanmu(subscription *danmuSubscription, cancel context.Can
 			conn.debug("OnComment(): cannot marshal to json: %+v", d)
 			return
 		}
-		err = conn.send(fmt.Sprintf(danmuJSON, uid, commentType, string(data)))
+		err = forward(commentType, string(data))
 		if err != nil {
 			errCh <- err
 		}
@@ -218,7 +248,7 @@ func (conn *wsConn) runDanmu(subscription *danmuSubscription, cancel context.Can
 			conn.debug("OnEnterRoom(): cannot marshal to json: %+v", d)
 			return
 		}
-		err = conn.send(fmt.Sprintf(danmuJSON, uid, enterRoomType, string(data)))
+		err = forward(enterRoomType, string(data))
 		if err != nil {
 			errCh <- err
 		}
@@ -230,7 +260,7 @@ func (conn *wsConn) runDanmu(subscription *danmuSubscription, cancel context.Can
 			conn.debug("OnFollowAuthor(): cannot marshal to json: %+v", d)
 			return
 		}
-		err = conn.send(fmt.Sprintf(danmuJSON, uid, followAuthorType, string(data)))
+		err = forward(followAuthorType, string(data))
 		if err != nil {
 			errCh <- err
 		}
@@ -242,7 +272,7 @@ func (conn *wsConn) runDanmu(subscription *danmuSubscription, cancel context.Can
 			conn.debug("OnThrowBanana(): cannot marshal to json: %+v", d)
 			return
 		}
-		err = conn.send(fmt.Sprintf(danmuJSON, uid, throwBananaType, string(data)))
+		err = forward(throwBananaType, string(data))
 		if err != nil {
 			errCh <- err
 		}
@@ -254,7 +284,7 @@ func (conn *wsConn) runDanmu(subscription *danmuSubscription, cancel context.Can
 			conn.debug("OnGift(): cannot marshal to json: %+v", d)
 			return
 		}
-		err = conn.send(fmt.Sprintf(danmuJSON, uid, giftType, string(data)))
+		err = forward(giftType, string(data))
 		if err != nil {
 			errCh <- err
 		}
@@ -290,7 +320,7 @@ func (conn *wsConn) runDanmu(subscription *danmuSubscription, cancel context.Can
 			}
 		}
 		data = fmt.Sprintf(data, d.SendTime, strings.Join(s, `,`))
-		err := conn.send(fmt.Sprintf(danmuJSON, uid, richTextType, data))
+		err := forward(richTextType, data)
 		if err != nil {
 			errCh <- err
 		}
@@ -302,7 +332,7 @@ func (conn *wsConn) runDanmu(subscription *danmuSubscription, cancel context.Can
 			conn.debug("OnJoinClub(): cannot marshal to json: %+v", d)
 			return
 		}
-		err = conn.send(fmt.Sprintf(danmuJSON, uid, joinClubType, string(data)))
+		err = forward(joinClubType, string(data))
 		if err != nil {
 			errCh <- err
 		}
@@ -360,7 +390,7 @@ func (conn *wsConn) runDanmu(subscription *danmuSubscription, cancel context.Can
 			conn.debug("OnRecentComment(): cannot marshal to json: %+v", d)
 			return
 		}
-		err = conn.send(fmt.Sprintf(danmuJSON, uid, recentCommentType, string(data)))
+		err = forward(recentCommentType, string(data))
 		if err != nil {
 			errCh <- err
 		}

@@ -35,6 +35,7 @@ type App struct {
 	backendPort   int
 	overlayServer *http.Server
 	overlayURL    string
+	overlayError  error
 	// overlay 样式实时同步：BroadcastOverlayStyle 把最新样式 JSON 缓存到 overlayStyle，
 	// 同时通过 SSE 推送给所有连入 /events 的 overlay 客户端，避免 OBS 必须手动刷新浏览器源。
 	overlayStyleMu   sync.RWMutex
@@ -52,7 +53,12 @@ type App struct {
 }
 
 type overlaySSEClient struct {
-	ch chan string
+	ch chan overlayEvent
+}
+
+type overlayEvent struct {
+	kind    string
+	payload string
 }
 
 func NewApp(selectedProfile profile, isMini bool) *App {
@@ -222,9 +228,10 @@ func (a *App) GetBackendPort() int {
 
 func (a *App) startBackend() error {
 	server, err := backend.Start(backend.Options{
-		Debug:  true,
-		TCP:    envBool("ACLIVE_BACKEND_TCP"),
-		LogAll: envBool("ACLIVE_BACKEND_LOGALL"),
+		Debug:   true,
+		TCP:     envBool("ACLIVE_BACKEND_TCP"),
+		LogAll:  envBool("ACLIVE_BACKEND_LOGALL"),
+		OnDanmu: func(message string) { a.publishOverlayEvent(overlayEvent{kind: "danmu", payload: message}) },
 	})
 	if err != nil {
 		return err
@@ -247,6 +254,9 @@ func (a *App) stopBackend() {
 const overlayPreferredPort = 15370
 
 func (a *App) GetOverlayBaseUrl() (string, error) {
+	if a.overlayError != nil {
+		return "", a.overlayError
+	}
 	if a.overlayURL == "" {
 		return "", errors.New("弹幕源服务未启动")
 	}
@@ -260,11 +270,8 @@ func (a *App) startOverlayServer() error {
 
 	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(overlayPreferredPort)))
 	if err != nil {
-		log.Printf("danmaku overlay preferred port %d unavailable, fallback to random: %v", overlayPreferredPort, err)
-		listener, err = net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			return err
-		}
+		a.overlayError = fmt.Errorf("无法监听弹幕源端口 %d: %w", overlayPreferredPort, err)
+		return a.overlayError
 	}
 
 	a.overlayClientsMu.Lock()
@@ -275,17 +282,14 @@ func (a *App) startOverlayServer() error {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/events", a.serveOverlayEvents)
-	mux.HandleFunc("/style.json", a.serveOverlayStyle)
-	mux.HandleFunc("/backend-port", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = io.WriteString(w, strconv.Itoa(a.backendPort))
-	})
-	mux.HandleFunc("/", a.serveOverlayAsset)
+	mux.HandleFunc("GET /danmaku-overlay.html", a.serveOverlayAsset)
 
-	a.overlayURL = "http://" + listener.Addr().String()
+	path := "/overlay/" + a.profile.name
+	root := http.NewServeMux()
+	root.Handle(path+"/", http.StripPrefix(path, mux))
+	a.overlayURL = "http://" + listener.Addr().String() + path
 	server := &http.Server{
-		Handler:           mux,
+		Handler:           root,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	a.overlayServer = server
@@ -321,9 +325,7 @@ func (a *App) serveOverlayEvents(response http.ResponseWriter, request *http.Req
 	response.Header().Set("Cache-Control", "no-store")
 	response.Header().Set("Connection", "keep-alive")
 	response.Header().Set("X-Accel-Buffering", "no")
-	response.Header().Set("Access-Control-Allow-Origin", "*")
-
-	client := &overlaySSEClient{ch: make(chan string, 8)}
+	client := &overlaySSEClient{ch: make(chan overlayEvent, 64)}
 
 	a.overlayClientsMu.Lock()
 	if a.overlayClients == nil {
@@ -343,8 +345,8 @@ func (a *App) serveOverlayEvents(response http.ResponseWriter, request *http.Req
 	a.overlayStyleMu.RUnlock()
 	if current != "" {
 		writeSSE(response, "style", current)
-		flusher.Flush()
 	}
+	flusher.Flush()
 
 	ctx := request.Context()
 	keepalive := time.NewTicker(25 * time.Second)
@@ -354,11 +356,13 @@ func (a *App) serveOverlayEvents(response http.ResponseWriter, request *http.Req
 		select {
 		case <-ctx.Done():
 			return
+		case <-a.ctx.Done():
+			return
 		case msg, ok := <-client.ch:
 			if !ok {
 				return
 			}
-			writeSSE(response, "style", msg)
+			writeSSE(response, msg.kind, msg.payload)
 			flusher.Flush()
 		case <-keepalive.C:
 			_, _ = io.WriteString(response, ": keepalive\n\n")
@@ -373,38 +377,31 @@ func writeSSE(w io.Writer, event, payload string) {
 	_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, cleaned)
 }
 
-func (a *App) serveOverlayStyle(response http.ResponseWriter, request *http.Request) {
-	a.overlayStyleMu.RLock()
-	payload := a.overlayStyle
-	a.overlayStyleMu.RUnlock()
-	response.Header().Set("Content-Type", "application/json")
-	response.Header().Set("Cache-Control", "no-store")
-	if payload == "" {
-		_, _ = response.Write([]byte("{}"))
-		return
-	}
-	_, _ = response.Write([]byte(payload))
-}
-
 // BroadcastOverlayStyle 由前端在样式变化时调用：缓存最新样式 JSON 字符串并推给所有 overlay 客户端，
 // 让 OBS 浏览器源无需手动刷新即可应用新设置。
 func (a *App) BroadcastOverlayStyle(payload string) error {
+	if a.isMini {
+		return errors.New("悬浮窗不能修改弹幕源样式")
+	}
 	if payload == "" {
 		return nil
 	}
 	a.overlayStyleMu.Lock()
 	a.overlayStyle = payload
 	a.overlayStyleMu.Unlock()
+	a.publishOverlayEvent(overlayEvent{kind: "style", payload: payload})
+	return nil
+}
 
+func (a *App) publishOverlayEvent(event overlayEvent) {
 	a.overlayClientsMu.Lock()
 	defer a.overlayClientsMu.Unlock()
 	for c := range a.overlayClients {
 		select {
-		case c.ch <- payload:
+		case c.ch <- event:
 		default:
 		}
 	}
-	return nil
 }
 
 func (a *App) serveOverlayAsset(response http.ResponseWriter, request *http.Request) {

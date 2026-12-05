@@ -163,6 +163,7 @@ type wsConn struct {
 	c          *websocket.Conn
 	writeMu    sync.Mutex
 	remoteAddr string
+	server     *Server
 }
 
 // 直播相关信息
