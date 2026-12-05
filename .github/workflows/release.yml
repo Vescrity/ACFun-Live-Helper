@@ -163,12 +163,12 @@ jobs:
           if-no-files-found: error
 
   # ---------------------------------------------------------------------------
-  # Wails 桌面版：预留，仅在手动触发且勾选 with_wails 时运行。
+  # Wails 桌面版：整改分支和勾选 with_wails 的手动构建运行。
   # 注意：Wails 无法跨平台编译，必须使用对应系统的 runner。
   # ---------------------------------------------------------------------------
   build-wails:
     name: Wails ${{ matrix.os }}
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.with_wails }}
+    if: ${{ github.ref == 'refs/heads/ci/modernize' || (github.event_name == 'workflow_dispatch' && inputs.with_wails) }}
     needs: prepare
     runs-on: ${{ matrix.os }}
     strategy:

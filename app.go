@@ -23,7 +23,6 @@ import (
 	"sync"
 	"time"
 
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 	"aclivehelper/backend"
 )
 
@@ -47,7 +46,6 @@ type App struct {
 	memPercent       float64
 	stopStatsChan    chan struct{}
 	isMini           bool
-	miniCmd          *exec.Cmd
 }
 
 type overlaySSEClient struct {
@@ -271,145 +269,6 @@ func (a *App) SaveCoverImage(dataURL string) (string, error) {
 	}
 
 	return filePath, nil
-}
-
-// ========== 共享业务逻辑：后端管理 ==========
-
-func (a *App) OpenExternalURL(rawURL string) error {
-	if a.ctx == nil {
-		return errors.New("application is not ready")
-	}
-	target := strings.TrimSpace(rawURL)
-	if target == "" {
-		return errors.New("url is empty")
-	}
-	wailsRuntime.BrowserOpenURL(a.ctx, target)
-	return nil
-}
-
-// DownloadPlaybackToFile 弹出保存对话框，让用户选择路径后流式下载远程录播文件到本地。
-// AcFun 录播 URL 实际是 HLS m3u8 索引（几 KB 文本），需要解析后逐段下载 ts 拼接；
-// 若拿到的不是 m3u8（比如直链 mp4/flv），就直接 io.Copy 写盘。
-func (a *App) DownloadPlaybackToFile(rawURL string, suggestedName string) (string, error) {
-	if a.ctx == nil {
-		return "", errors.New("application is not ready")
-	}
-	target := strings.TrimSpace(rawURL)
-	if target == "" {
-		return "", errors.New("url is empty")
-	}
-	defaultName := strings.TrimSpace(suggestedName)
-	if defaultName == "" {
-		defaultName = "playback.ts"
-	}
-	defaultName = sanitizePlaybackFileName(defaultName)
-	// AcFun 录播多为 HLS（拼接后得到 .ts），把预填名后缀改为 .ts，避免误导
-	if looksLikeM3U8URL(target) {
-		defaultName = swapPlaybackExt(defaultName, ".ts")
-	}
-	savePath, err := wailsRuntime.SaveFileDialog(a.ctx, wailsRuntime.SaveDialogOptions{
-		Title:           "保存录播",
-		DefaultFilename: defaultName,
-		Filters: []wailsRuntime.FileFilter{
-			{DisplayName: "视频文件 (*.ts;*.mp4;*.flv)", Pattern: "*.ts;*.mp4;*.flv"},
-			{DisplayName: "所有文件 (*.*)", Pattern: "*.*"},
-		},
-	})
-	if err != nil {
-		return "", err
-	}
-	if savePath == "" {
-		return "", nil
-	}
-	client := newPlaybackHTTPClient()
-	// 先 HEAD 不一定可靠，直接 GET 原始 URL 看响应类型
-	resp, err := playbackGet(a.ctx, client, target)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	contentType := resp.Header.Get("Content-Type")
-	// 读前 8KB 用于判断是否 m3u8 文本
-	peek, err := io.ReadAll(io.LimitReader(resp.Body, 8*1024))
-	if err != nil {
-		return "", fmt.Errorf("读取响应失败: %w", err)
-	}
-	isM3U8 := strings.Contains(strings.ToLower(contentType), "mpegurl") ||
-		bytes.HasPrefix(bytes.TrimSpace(peek), []byte("#EXTM3U")) ||
-		looksLikeM3U8URL(target)
-	if isM3U8 {
-		// 把已读 peek + 剩余 body 拼回完整内容
-		rest, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return "", fmt.Errorf("读取 m3u8 索引失败: %w", err)
-		}
-		playlistBody := append([]byte{}, peek...)
-		playlistBody = append(playlistBody, rest...)
-		baseURL, err := url.Parse(resp.Request.URL.String())
-		if err != nil {
-			return "", fmt.Errorf("解析 m3u8 base url 失败: %w", err)
-		}
-		segments, err := parseM3U8Segments(playlistBody, baseURL)
-		if err != nil {
-			return "", fmt.Errorf("解析 m3u8 失败: %w", err)
-		}
-		if len(segments) == 0 {
-			return "", errors.New("m3u8 索引内没有可下载的视频段")
-		}
-		out, err := os.Create(savePath)
-		if err != nil {
-			return "", fmt.Errorf("创建本地文件失败: %w", err)
-		}
-		writer := bufio.NewWriterSize(out, 1<<20)
-		for index, segURL := range segments {
-			if err := a.ctx.Err(); err != nil {
-				out.Close()
-				os.Remove(savePath)
-				return "", fmt.Errorf("已取消: %w", err)
-			}
-			segResp, err := playbackGet(a.ctx, client, segURL)
-			if err != nil {
-				out.Close()
-				os.Remove(savePath)
-				return "", fmt.Errorf("下载第 %d/%d 段失败: %w", index+1, len(segments), err)
-			}
-			if _, copyErr := io.Copy(writer, segResp.Body); copyErr != nil {
-				segResp.Body.Close()
-				out.Close()
-				os.Remove(savePath)
-				return "", fmt.Errorf("写入第 %d/%d 段失败: %w", index+1, len(segments), copyErr)
-			}
-			segResp.Body.Close()
-		}
-		if err := writer.Flush(); err != nil {
-			out.Close()
-			os.Remove(savePath)
-			return "", fmt.Errorf("刷新缓冲失败: %w", err)
-		}
-		if err := out.Close(); err != nil {
-			return "", fmt.Errorf("关闭文件失败: %w", err)
-		}
-		return savePath, nil
-	}
-	// 非 m3u8：直接把 peek + 剩余 body 写入
-	out, err := os.Create(savePath)
-	if err != nil {
-		return "", fmt.Errorf("创建本地文件失败: %w", err)
-	}
-	if _, err := out.Write(peek); err != nil {
-		out.Close()
-		os.Remove(savePath)
-		return "", fmt.Errorf("写入本地文件失败: %w", err)
-	}
-	if _, err := io.Copy(out, resp.Body); err != nil {
-		out.Close()
-		os.Remove(savePath)
-		return "", fmt.Errorf("写入本地文件失败: %w", err)
-	}
-	if err := out.Close(); err != nil {
-		return "", fmt.Errorf("关闭文件失败: %w", err)
-	}
-	return savePath, nil
 }
 
 // GetBackendPort returns the loopback port that the embedded acfunlive-backend
@@ -828,79 +687,4 @@ func envInt(name string, fallback int) int {
 func envBool(name string) bool {
 	value := strings.ToLower(strings.TrimSpace(os.Getenv(name)))
 	return value == "1" || value == "true" || value == "yes"
-}
-
-// SetAlwaysOnTop 设置窗口置顶
-func (a *App) SetAlwaysOnTop(enabled bool) {
-	wailsRuntime.WindowSetAlwaysOnTop(a.ctx, enabled)
-}
-
-// SetWindowSize 设置窗口大小
-func (a *App) SetWindowSize(width, height int) {
-	wailsRuntime.WindowSetSize(a.ctx, width, height)
-}
-
-// IsMiniMode 返回当前是否是精简悬浮进程
-func (a *App) IsMiniMode() bool {
-	return a.isMini
-}
-
-// LaunchMiniWindow 原生拉起全新的带置顶的悬浮独立弹幕窗口进程
-func (a *App) LaunchMiniWindow() error {
-	a.sysStatsMu.Lock()
-	if a.miniCmd != nil {
-		a.sysStatsMu.Unlock()
-		log.Printf("[Wails] Mini window is already running, skip launching duplicate instance")
-		return nil
-	}
-	a.sysStatsMu.Unlock()
-
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-
-	token := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
-	tokenFile, err := os.CreateTemp("", "aclive-mini-*.token")
-	if err != nil {
-		return err
-	}
-	if _, err := tokenFile.WriteString(token); err != nil {
-		_ = tokenFile.Close()
-		_ = os.Remove(tokenFile.Name())
-		return err
-	}
-	if err := tokenFile.Close(); err != nil {
-		_ = os.Remove(tokenFile.Name())
-		return err
-	}
-
-	cmd := exec.Command(exe)
-	cmd.Env = append(os.Environ(),
-		"ACLIVE_MINI_WINDOW=1",
-		"ACLIVE_MINI_TOKEN="+token,
-		"ACLIVE_MINI_TOKEN_FILE="+tokenFile.Name(),
-		"ACLIVE_PARENT_PID="+strconv.Itoa(os.Getpid()),
-	)
-	if err := cmd.Start(); err != nil {
-		_ = os.Remove(tokenFile.Name())
-		return err
-	}
-
-	a.sysStatsMu.Lock()
-	a.miniCmd = cmd
-	a.sysStatsMu.Unlock()
-
-	// 开启进程生命周期监控协程，退出后自动重置为 nil
-	go func() {
-		_ = cmd.Wait()
-		a.sysStatsMu.Lock()
-		if a.miniCmd == cmd {
-			a.miniCmd = nil
-		}
-		a.sysStatsMu.Unlock()
-		log.Printf("[Wails] Mini window process exited")
-	}()
-
-	return nil
 }
