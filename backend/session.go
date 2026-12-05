@@ -51,6 +51,9 @@ func (s *Server) loadSession() (*session, error) {
 func (s *Server) setSession(client *acfundanmu.AcFunLive) {
 	if s.session != nil {
 		s.session.cancel()
+		if s.obs != nil {
+			s.obs.cancelAutoStart("AcFun 登录会话已变化")
+		}
 	}
 	s.session = nil
 	s.sessionRevision++

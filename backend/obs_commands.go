@@ -11,8 +11,7 @@ import (
 
 type obsCommandResult struct {
 	obsStatus
-	StreamName string `json:"streamName,omitempty"`
-	Started    bool   `json:"started,omitempty"`
+	Started bool `json:"started,omitempty"`
 }
 
 func (s *Server) RestoreOBS(ctx context.Context) error {
@@ -27,8 +26,8 @@ func (s *Server) RestoreOBS(ctx context.Context) error {
 	})
 }
 
-func (conn *wsConn) handleOBSCommand(ctx context.Context, kind int, reqID, userID string) {
-	result, err := conn.server.obsCommand(ctx, kind, userID)
+func (conn *wsConn) handleOBSCommand(ctx context.Context, kind int, reqID, userID string, options liveStartOptions) {
+	result, err := conn.server.obsCommand(ctx, kind, userID, options)
 	if err == nil {
 		var data []byte
 		data, err = json.Marshal(result)
@@ -40,7 +39,7 @@ func (conn *wsConn) handleOBSCommand(ctx context.Context, kind int, reqID, userI
 	_ = conn.send(fmt.Sprintf(respErrJSON, kind, quote(reqID), reqHandleErr, quote(err.Error())))
 }
 
-func (s *Server) obsCommand(ctx context.Context, kind int, userID string) (obsCommandResult, error) {
+func (s *Server) obsCommand(ctx context.Context, kind int, userID string, options liveStartOptions) (obsCommandResult, error) {
 	o := s.obs
 	var result obsCommandResult
 	if o == nil {
@@ -74,11 +73,26 @@ func (s *Server) obsCommand(ctx context.Context, kind int, userID string) (obsCo
 		case obsStopType:
 			return o.stopStream(ctx, 0)
 		case obsPushConfigType, obsStartType:
+			if kind == obsPushConfigType && o.status().AutoStart.Phase == "waiting" {
+				return errors.New("主实例正在等待自动开播，暂不能改写 OBS 推流配置")
+			}
 			if err := o.connect(ctx, settings); err != nil {
 				return err
 			}
-			if kind == obsStartType && o.status().Streaming {
+			if kind == obsStartType && o.outputBusy() {
 				return nil
+			}
+			autoStart := kind == obsStartType && settings.AutoStartLive
+			uid := account.client.GetUserID()
+			if inputErr := options.validate(); autoStart && inputErr != nil {
+				liveID, err := currentBroadcast(account.client, uid)
+				if err != nil {
+					return err
+				}
+				if liveID == "" {
+					return inputErr
+				}
+				autoStart = false
 			}
 			config, err := account.client.GetPushConfig()
 			if err != nil {
@@ -86,6 +100,9 @@ func (s *Server) obsCommand(ctx context.Context, kind int, userID string) (obsCo
 			}
 			if config == nil {
 				return errors.New("AcFun 未返回推流配置")
+			}
+			if autoStart && config.StreamName == "" {
+				return errors.New("AcFun 没有返回用于检测转码的直播源")
 			}
 			server := config.RTMPServer
 			if server == "" && len(config.StreamPushAddress) > 0 {
@@ -95,13 +112,19 @@ func (s *Server) obsCommand(ctx context.Context, kind int, userID string) (obsCo
 			if err := o.setStream(ctx, c, server, config.StreamKey); err != nil {
 				return err
 			}
-			result.StreamName = config.StreamName
 			if kind == obsStartType {
-				if err := c.request(ctx, "StartStream", nil, nil); err != nil {
+				outputID, err := o.startStream(ctx, c)
+				if err != nil || outputID == 0 {
 					return err
 				}
 				result.Started = true
-				return o.refresh(ctx, c)
+				if autoStart {
+					job := o.queueAutoStart(account, c, uid, outputID, config.StreamName, options)
+					if job == nil {
+						return errors.New("OBS 输出已停止，未启动自动开播")
+					}
+					go s.runAutoStart(job, account.client)
+				}
 			}
 			return nil
 		default:
@@ -137,6 +160,9 @@ func (s *Server) observeOBSScene(account *session, kind int, requestedLiveID str
 		}
 		liveID := string(data.GetStringBytes("liveID"))
 		if liveID != "" {
+			if kind == startLiveType {
+				s.obs.cancelAutoStart("已手动开播")
+			}
 			if scene.liveID != liveID {
 				*scene = obsLiveOutput{liveID: liveID, outputID: outputID}
 			} else if !scene.ended && scene.outputID == 0 {
@@ -147,8 +173,11 @@ func (s *Server) observeOBSScene(account *session, kind int, requestedLiveID str
 		if kind == startLiveType {
 			return
 		}
-	} else if requestedLiveID == "" || requestedLiveID != scene.liveID {
-		return
+	} else {
+		s.obs.cancelAutoStart("已手动关播")
+		if requestedLiveID == "" || requestedLiveID != scene.liveID {
+			return
+		}
 	}
 	if scene.liveID == "" || scene.ended {
 		return

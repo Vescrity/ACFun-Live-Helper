@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"time"
 )
 
 type OBSSettings struct {
@@ -19,13 +20,14 @@ type OBSSettings struct {
 }
 
 type obsStatus struct {
-	Revision          uint64 `json:"revision"`
-	Enabled           bool   `json:"enabled"`
-	Connected         bool   `json:"connected"`
-	Streaming         bool   `json:"streaming"`
-	LastStreamStopped bool   `json:"lastStreamStopped"`
-	LastError         string `json:"lastError"`
-	OutputID          uint64 `json:"outputId"`
+	Revision          uint64             `json:"revision"`
+	Enabled           bool               `json:"enabled"`
+	Connected         bool               `json:"connected"`
+	Streaming         bool               `json:"streaming"`
+	LastStreamStopped bool               `json:"lastStreamStopped"`
+	LastError         string             `json:"lastError"`
+	OutputID          uint64             `json:"outputId"`
+	AutoStart         obsAutoStartStatus `json:"autoStart"`
 }
 
 type obsController struct {
@@ -43,6 +45,8 @@ type obsController struct {
 	outputEvents   uint64
 	endpoint       string
 	password       string
+	awaitingOutput time.Time
+	autoStart      *obsStartJob
 }
 
 func newOBSController(opts Options) *obsController {
@@ -84,6 +88,7 @@ func (o *obsController) setError(err error) {
 func (o *obsController) setStreaming(active bool) {
 	o.update(func(state *obsStatus) {
 		if active && !state.Streaming {
+			o.awaitingOutput = time.Time{}
 			o.outputSequence++
 			state.OutputID = o.outputSequence
 			state.LastStreamStopped = false
@@ -93,6 +98,10 @@ func (o *obsController) setStreaming(active bool) {
 		}
 		state.Streaming = active
 	})
+	if job := o.autoStart; job != nil && o.state.AutoStart.Phase == "waiting" &&
+		(o.outputSequence > job.outputID || (o.outputSequence == job.outputID && !active)) {
+		o.cancelAutoStartLocked("OBS 输出已停止或变更")
+	}
 }
 
 func (o *obsController) drop(c *obsClient, cause string) {
@@ -103,6 +112,8 @@ func (o *obsController) drop(c *obsClient, cause string) {
 	}
 	o.client = nil
 	o.endpoint, o.password = "", ""
+	o.awaitingOutput = time.Time{}
+	o.cancelAutoStartLocked("OBS 连接已断开")
 	o.update(func(state *obsStatus) {
 		state.Connected = false
 		state.Streaming = false
@@ -123,6 +134,7 @@ func (o *obsController) current() *obsClient {
 
 func (o *obsController) close() {
 	o.cancel()
+	o.cancelAutoStart("助手已退出")
 	o.drop(o.current(), "")
 }
 
@@ -278,6 +290,9 @@ func (o *obsController) setStream(ctx context.Context, c *obsClient, server, key
 }
 
 func (o *obsController) stopStream(ctx context.Context, expectedOutput uint64) error {
+	if expectedOutput == 0 {
+		o.cancelAutoStart("已主动停止 OBS 推流")
+	}
 	c := o.current()
 	if c == nil {
 		if expectedOutput != 0 {

@@ -506,11 +506,11 @@ function defaultState() {
       streaming: false,
       refreshing: false,
       revision: -1,
-      outputId: 0,
       lastStreamStopped: false,
       autoStartLive: savedObs.autoStartLive !== false,
       stopStreamingAfterClose: savedObs.stopStreamingAfterClose || false,
-      autoStartStatus: "idle",
+      autoStart: {},
+      submittingStart: false,
       lastError: "",
     },
     summary: liveTimerByUser[currentUid]?.startedAt ? savedSummary : emptyLiveSummary(),
@@ -1750,21 +1750,24 @@ export const useLiveStore = defineStore("live", {
       const savedPath = await saveCoverImage(cropped)
       return savedPath || file
     },
-    async startLive() {
-      const userId = String(this.userId || "")
-      const coverFile = await this.resolveUploadCover()
-      if (String(this.userId) !== userId) {
-        throw new Error("账号已切换，请重新开播")
-      }
-      const data = await this.request(BackendTypes.START_LIVE, {
+    async prepareLiveStart() {
+      const options = {
         title: this.live.title,
-        coverFile,
-        streamName: this.live.streamName,
         portrait: false,
         panoramic: false,
         categoryID: Number(this.live.categoryId),
         subCategoryID: Number(this.live.subCategoryId),
-      })
+      }
+      return { ...options, coverFile: await this.resolveUploadCover() }
+    },
+    async startLive() {
+      const userId = String(this.userId || "")
+      const streamName = this.live.streamName
+      const options = await this.prepareLiveStart()
+      if (String(this.userId) !== userId) {
+        throw new Error("账号已切换，请重新开播")
+      }
+      const data = await this.request(BackendTypes.START_LIVE, { ...options, streamName })
       const current = this.getLiveSession()
       if (current.userId !== userId) return
       const liveId = String(data.liveID || "")
@@ -1863,11 +1866,15 @@ export const useLiveStore = defineStore("live", {
       const info = await this.request(BackendTypes.STOP_LIVE, { liveID: session.liveId })
       await this.finalizeLive(session, { reason: info.endReason || "主播关播", duration: info.duration })
     },
-    async obsCommand(type, timeout = 60_000) {
-      const status = await this.request(type, undefined, { timeout })
+    async obsCommand(type, timeout = 60_000, data) {
+      const status = await this.request(type, data, { timeout })
       if (status.revision >= this.obs.revision) {
-        const { revision, enabled, connected, streaming, lastStreamStopped, lastError, outputId } = status
-        Object.assign(this.obs, { revision, enabled, connected, streaming, lastStreamStopped, lastError, outputId })
+        const { revision, enabled, connected, streaming, lastStreamStopped, lastError, autoStart } = status
+        const previous = this.obs.autoStart
+        Object.assign(this.obs, { revision, enabled, connected, streaming, lastStreamStopped, lastError, autoStart })
+        if (autoStart?.liveId && autoStart.liveId !== previous?.liveId && autoStart.userId === this.userId) {
+          this.loadRoom().catch((error) => this.log(`直播间状态刷新失败：${formatError(error)}`))
+        }
       }
       return status
     },
@@ -1919,49 +1926,18 @@ export const useLiveStore = defineStore("live", {
       await this.obsCommand(BackendTypes.OBS_STOP)
     },
     async startObsAndAutoLive() {
-      if (this.obs.autoStartStatus !== "idle") return false
+      if (this.obs.submittingStart) return
       const userId = this.userId
       if (!userId) throw new Error("请先登录 AcFun")
+      this.obs.submittingStart = true
       try {
-        this.obs.autoStartStatus = "starting"
-        this.progress = "同步 AcFun 推流配置并启动 OBS…"
+        const options = this.obs.autoStartLive ? await this.prepareLiveStart() : undefined
         await this.saveObsSettings()
         if (this.userId !== userId) throw new Error("账号已切换，请重试")
-        const status = await this.obsCommand(BackendTypes.OBS_START)
-        if (!status.started || !this.obs.autoStartLive || this.live.isLive || this.room.isLive) return false
-        return await this.waitForStreamAndStartLive(userId, status.streamName, status.outputId)
+        return await this.obsCommand(BackendTypes.OBS_START, 60_000, options)
       } finally {
-        this.obs.autoStartStatus = "idle"
-        this.progress = ""
+        this.obs.submittingStart = false
       }
-    },
-    async waitForStreamAndStartLive(userId, streamName, outputId) {
-      if (!streamName) throw new Error("AcFun 没有返回用于检测转码的直播源")
-      const checkOutput = async () => {
-        if (this.userId !== userId) throw new Error("账号已切换，已停止等待开播")
-        const status = await this.obsCommand(BackendTypes.OBS_STATUS, 5000)
-        if (!status.connected || (outputId && status.outputId !== outputId) || (!outputId && status.lastStreamStopped)) {
-          throw new Error("OBS 输出已停止或变更，已停止等待开播")
-        }
-        outputId ||= status.outputId
-        return status.streaming
-      }
-      this.obs.autoStartStatus = "waiting"
-      for (let index = 0; index < 36; index += 1) {
-        this.progress = `等待 AcFun 接收 OBS 推流（${index + 1}/36）…`
-        if (await checkOutput()) {
-          const transcodes = await this.request(BackendTypes.GET_TRANSCODE_INFO, { streamName })
-          if (Array.isArray(transcodes) && transcodes.length && await checkOutput()) {
-            if (this.live.isLive || this.room.isLive) return true
-            this.obs.autoStartStatus = "starting"
-            this.progress = "检测到推流，正在开播…"
-            await this.startLive()
-            return true
-          }
-        }
-        await wait(5000)
-      }
-      throw new Error("等待 AcFun 接收到 OBS 推流超时")
     },
     async changeTitleAndCover() {
       const liveId = this.live.liveId || this.room.liveId

@@ -826,6 +826,7 @@
             </label>
           </div>
           <p v-if="store.obs.lastError" role="status">{{ store.obs.lastError }}</p>
+          <p v-if="obsAutoStartText" role="status">{{ obsAutoStartText }}</p>
           <div class="button-row compact-buttons">
             <button class="command" @click="run(() => store.testObsConnection(), (synced) => synced ? 'OBS 已连接，推流码已同步' : 'OBS 已连接')">
               <PlugZap :size="16" /><span>{{ store.obs.connected ? '检查' : '连接' }}</span>
@@ -2350,13 +2351,18 @@ function normalizeBitrateText(text) {
   return String(text || "").replace(/(\d+)\.0(?=M|k)/gi, "$1").replace(/\s+/g, "").toLowerCase()
 }
 const isLiveActive = computed(() => store.live.isLive || store.room.isLive)
-const obsAutoStartBusy = computed(() =>
-  ["waiting", "starting"].includes(store.obs.autoStartStatus),
-)
+const obsAutoStartPhase = computed(() => store.obs.autoStart?.phase)
+const obsAutoStartBusy = computed(() => store.obs.submittingStart || ["waiting", "starting"].includes(obsAutoStartPhase.value))
+const obsAutoStartText = computed(() => {
+  const state = store.obs.autoStart
+  if (state?.phase === "waiting") return `主实例正在等待 AcFun 转码${state.attempt ? `（第 ${state.attempt} 次）` : ""}…`
+  if (state?.phase === "starting") return "主实例正在请求 AcFun 开播…"
+  return state?.error || ""
+})
 const obsToggleLabel = computed(() => {
   if (store.obs.streaming) return "停止推流"
-  if (store.obs.autoStartStatus === "waiting") return "等待流"
-  if (store.obs.autoStartStatus === "starting") return "开播中"
+  if (obsAutoStartPhase.value === "waiting") return "等待流"
+  if (obsAutoStartPhase.value === "starting" || store.obs.submittingStart) return "启动中"
   return "OBS 推流"
 })
 const obsToggleIcon = computed(() => (store.obs.streaming ? Square : Radio))
@@ -2459,7 +2465,9 @@ function obsToggleStream() {
   } else {
     run(
       () => store.startObsAndAutoLive(),
-      (startedLive) => startedLive ? "开播成功" : "OBS 已开始推流",
+      (status) => status?.started
+        ? (status.autoStart?.phase === "waiting" ? "OBS 已接受启动请求，主实例将等待转码" : "OBS 已接受启动请求")
+        : "OBS 已启动或正在启动",
     )
   }
 }
@@ -2688,10 +2696,10 @@ watch(() => store.ui.theme, (theme) => {
 }, { immediate: true })
 
 const obsStatusText = computed(() => {
-  if (store.obs.autoStartStatus === "waiting") {
+  if (obsAutoStartPhase.value === "waiting") {
     return "等待流"
   }
-  if (store.obs.autoStartStatus === "starting") {
+  if (obsAutoStartPhase.value === "starting") {
     return "开播中"
   }
   if (store.obs.streaming) {

@@ -346,7 +346,11 @@ func (server *Server) wsHandler(w http.ResponseWriter, r *http.Request) {
 			pool.Put(p)
 		case obsStatusType, obsConnectType, obsDisconnectType, obsSyncSourceType, obsPushConfigType, obsStartType, obsStopType:
 			userID := string(v.GetStringBytes("userID"))
-			go conn.handleOBSCommand(ctx, reqType, reqID, userID)
+			var options liveStartOptions
+			if reqType == obsStartType {
+				options = readLiveStartOptions(v)
+			}
+			go conn.handleOBSCommand(ctx, reqType, reqID, userID, options)
 			pool.Put(p)
 		default:
 			go func() {
