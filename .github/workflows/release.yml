@@ -130,7 +130,7 @@ jobs:
 
           mkdir -p out
           CGO_ENABLED=0 go build -trimpath \
-            -ldflags "-s -w -X main.appVersion=${VERSION}" \
+            -ldflags "-s -w" \
             -o "out/aclivehelper-webui${EXT}" .
 
           PKG="aclivehelper-${VERSION}-webui-${GOOS}-${GOARCH}"
@@ -203,16 +203,13 @@ jobs:
 
       - name: Build Wails app
         shell: bash
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
           TAGS="wails"
           if [[ "${{ runner.os }}" == "Linux" ]]; then
             TAGS="wails webkit2_41"
           fi
-          wails build -platform "${{ matrix.platform }}" -tags "$TAGS" \
-            -ldflags "-s -w -X main.appVersion=${VERSION}"
+          wails build -platform "${{ matrix.platform }}" -tags "$TAGS" -ldflags "-s -w"
 
       - name: Collect artifacts
         shell: bash
