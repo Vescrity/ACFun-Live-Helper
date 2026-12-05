@@ -10,6 +10,7 @@ export const BackendTypes = Object.freeze({
   QR_CODE_LOGIN_SUCCESS: 10,
   GET_SESSION: 11,
   LOGOUT: 12,
+  MINI_STATE: 13,
 
   GET_DANMU: 100,
   STOP_DANMU: 101,
@@ -355,6 +356,11 @@ export class AcfunBackendClient {
       return
     }
 
+    if (message.type === BackendTypes.MINI_STATE && !message.requestID) {
+      this.emit("miniState", message.data)
+      return
+    }
+
     if (message.liverUID !== undefined && message.type !== undefined) {
       this.emit("danmu", message)
       return
@@ -499,6 +505,17 @@ export function mapBackendDanmuMessage(message) {
     default:
       return []
   }
+}
+
+export function isDuplicateDanmaku(items, item) {
+  const itemTime = Number(item.time || 0)
+  return items.some((old) => {
+    if (old.id === item.id) return true
+    const oldTime = Number(old.time || 0)
+    return old.type === item.type && old.content === item.content &&
+      String(old.userId || 0) === String(item.userId || 0) &&
+      oldTime && itemTime && Math.abs(oldTime - itemTime) <= 3
+  })
 }
 
 export function normalizeWatchingUser(item) {

@@ -119,24 +119,27 @@ type danmuSubscription struct {
 	cancel  context.CancelFunc
 	ready   chan struct{}
 	account *session
+	liveID  string
 	client  *acLive
 	err     error
 }
 
 func (server *Server) publishOverlay(subscription *danmuSubscription, message string) {
-	if server.onDanmu == nil {
-		return
-	}
 	server.overlayMu.Lock()
 	defer server.overlayMu.Unlock()
 	if subscription.ctx.Err() != nil {
 		return
 	}
-	if server.overlay == nil || server.overlay.ctx.Err() != nil {
+	if server.overlay == nil || server.overlay.ctx.Err() != nil ||
+		((server.overlay.account != subscription.account || server.overlay.liveID != subscription.liveID) &&
+			server.mini.matchesRoom(subscription.account, subscription.liveID)) {
 		server.overlay = subscription
 	}
 	if server.overlay == subscription {
-		server.onDanmu(message)
+		server.mini.danmu(subscription.account, subscription.liveID, message)
+		if server.onDanmu != nil {
+			server.onDanmu(message)
+		}
 	}
 }
 
@@ -182,6 +185,7 @@ func (conn *wsConn) runDanmu(subscription *danmuSubscription, cancel context.Can
 	subscription.err = err
 	if err == nil {
 		subscription.client = &acLive{conn: conn, ac: client}
+		subscription.liveID = client.GetLiveID()
 	}
 	close(subscription.ready)
 	if !conn.replyDanmuStart(subscription, uid, reqID) {

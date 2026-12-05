@@ -30,12 +30,13 @@
         <span class="float-title">弹幕窗</span>
         <span class="float-online-badge">
           <span class="online-dot animated-breath"></span>
-          {{ store.room.onlineCount }} 在线
+          {{ miniRoom?.pending ? '待确认' : miniRoom?.liveId ? `${miniRoom.onlineCount} 在线` : '未开播' }}
         </span>
       </div>
       <div class="float-header-right" style="--wails-draggable: no-drag;">
         <!-- 一键置顶/取消置顶 -->
         <button 
+          v-if="nativeFloatWindow"
           class="float-action-btn" 
           :class="{ active: isAlwaysOnTop }" 
           :title="isAlwaysOnTop ? '取消置顶' : '窗口置顶'"
@@ -45,6 +46,7 @@
         </button>
         <!-- 鼠标穿透模式：用于无边框全屏游戏中防止鼠标被弹幕窗截胡 -->
         <button
+          v-if="nativeFloatWindow"
           class="float-action-btn"
           :class="{ active: isClickThrough }"
           :title="isClickThrough ? `退出穿透（当前热键 ${clickThroughHotkey.label}）` : '进入鼠标穿透 — 用于无边框全屏游戏'"
@@ -55,7 +57,7 @@
         <button 
           class="float-action-btn" 
           :class="{ active: floatSettingsMode !== 0 }" 
-          :title="floatSettingsMode === 0 ? '显示不透明度设置' : floatSettingsMode === 1 ? '切换至穿透热键设置' : '关闭设置'"
+          :title="floatSettingsMode === 0 ? '显示不透明度设置' : nativeFloatWindow && floatSettingsMode === 1 ? '切换至穿透热键设置' : '关闭设置'"
           @click="cycleFloatSettingsMode"
         >
           <SlidersHorizontal v-if="floatSettingsMode <= 1" :size="13" />
@@ -80,13 +82,13 @@
     <!-- 极高辨识度的滚动弹幕区 -->
     <main class="float-body">
       <div class="float-feed-list">
-        <div v-for="item in store.room.danmakuList" :key="item.uniqueId" class="float-feed-item" :class="{ self: item.self, gift: item.isGift }">
+        <div v-for="item in miniItems" :key="item.uniqueId" class="float-feed-item" :class="{ self: item.self, gift: item.isGift }">
           <span class="float-feed-nickname">{{ item.nickname }}</span>
           <span class="float-feed-content">{{ item.content }}</span>
           <span v-if="item.isGift" class="float-feed-gift">x{{ item.num }}</span>
         </div>
-        <div v-if="!store.room.danmakuList.length" class="float-empty-state">
-          等待弹幕中...
+        <div v-if="!miniItems.length || miniRoom?.pending" class="float-empty-state">
+          {{ miniStatusText }}
         </div>
       </div>
     </main>
@@ -108,7 +110,7 @@
         <span class="opacity-value">{{ floatOpacity }}%</span>
       </div>
       <!-- 穿透热键自定义：极其精简，字体样式与透明度行严格统一 -->
-      <div v-if="floatSettingsMode === 2" class="float-hotkey-control">
+      <div v-if="nativeFloatWindow && floatSettingsMode === 2" class="float-hotkey-control">
         <span>穿透热键</span>
         <button
           class="float-hotkey-compact-btn"
@@ -126,13 +128,15 @@
           v-model="floatCommentText" 
           type="text" 
           placeholder="回复弹幕..." 
+          :disabled="!miniCanReply"
           @keyup.enter="sendFloatComment" 
         />
-        <button class="float-send-btn" @click="sendFloatComment">
+        <button class="float-send-btn" :disabled="!miniCanReply" @click="sendFloatComment">
           <Send :size="12" />
         </button>
       </div>
     </footer>
+    <div v-if="toast" class="toast" role="status">{{ toast }}</div>
   </div>
 
   <div
@@ -1749,18 +1753,27 @@ import {
   setWindowSize,
   isMiniMode,
   launchMiniWindow,
-  setSharedFloatState,
-  getSharedFloatState,
   setMouseClickThrough,
   setMouseClickThroughHotkey,
   onClickThroughToggle,
   getTTSVoices,
 } from "@/services/nativeBridge"
 import { profileStorageKey } from "@/services/profileStorage"
+import { useMiniView } from "@/services/miniView"
 import { ttsService } from "@/services/ttsService"
 
 
 const store = useLiveStore()
+const miniView = useMiniView()
+const { room: miniRoom, items: miniItems, canReply: miniCanReply } = miniView
+const nativeFloatWindow = Boolean(window.go?.main?.App)
+const miniStatusText = computed(() => {
+  if (!miniRoom.value) return "正在连接主实例…"
+  if (!miniRoom.value.userId) return "请先在主窗口登录"
+  if (miniRoom.value.pending) return "直播状态待确认"
+  if (!miniRoom.value.liveId) return "等待主播开播…"
+  return "等待弹幕…"
+})
 
 // === 悬浮置顶弹幕窗状态与操作 ===
 const FLOAT_OPACITY_STORAGE_KEY = profileStorageKey("float.opacity")
@@ -1776,7 +1789,7 @@ const floatSettingsMode = ref(1) // 0: 隐藏, 1: 不透明度设置, 2: 穿透�
 function cycleFloatSettingsMode() {
   if (floatSettingsMode.value === 0) {
     floatSettingsMode.value = 1
-  } else if (floatSettingsMode.value === 1) {
+  } else if (nativeFloatWindow && floatSettingsMode.value === 1) {
     floatSettingsMode.value = 2
   } else {
     floatSettingsMode.value = 0
@@ -2015,93 +2028,29 @@ watch(floatDanmakuActive, (val) => {
 async function enterFloatDanmakuMode() {
   try {
     await launchMiniWindow()
-    showToast("已拉起独立的置顶悬浮弹幕窗！")
+    showToast(nativeFloatWindow ? "已打开置顶弹幕窗" : "已打开弹幕页")
   } catch (err) {
     console.error("启动悬浮窗口进程失败:", err)
     showToast("拉起悬浮窗失败")
   }
 }
 
-async function exitFloatDanmakuMode() {
-  try {
-    const mini = await isMiniMode()
-    if (mini) {
-      window.runtime.Quit()
-    } else {
-      floatDanmakuActive.value = false
-      await setAlwaysOnTop(false)
-      await setWindowSize(1024, 720)
-    }
-  } catch (err) {
-    console.error("退出悬浮窗失败:", err)
+function exitFloatDanmakuMode() {
+  if (nativeFloatWindow) {
+    window.runtime?.Quit()
+    return
   }
+  window.close()
+  if (!window.closed) window.location.replace("/")
 }
 
 async function sendFloatComment() {
   const comment = floatCommentText.value.trim()
   if (!comment) return
-  await syncFloatRuntimeState()
   await run(async () => {
-    await store.sendComment(comment)
-    floatCommentText.value = ""
+    await miniView.sendComment(comment)
+    if (floatCommentText.value.trim() === comment) floatCommentText.value = ""
   }, "弹幕已发送")
-}
-
-function buildFloatRuntimeState() {
-  return {
-    userId: store.userId,
-    userName: store.userName,
-    userProfile: store.userProfile,
-    liveId: store.room.liveId || store.live.liveId,
-    roomIsLive: store.room.isLive,
-    liveIsLive: store.live.isLive,
-    onlineCount: store.room.onlineCount,
-    danmakuList: store.room.danmakuList.slice(0, 300),
-    updatedAt: Date.now(),
-  }
-}
-
-function applyFloatRuntimeState(state) {
-  if (!state || typeof state !== "object") {
-    return
-  }
-  store.userId = String(state.userId || "")
-  store.userName = state.userName || ""
-  store.userProfile = state.userProfile || {}
-  store.room.liveId = state.liveId || ""
-  store.live.liveId = state.liveId || ""
-  store.room.isLive = Boolean(state.roomIsLive || state.liveIsLive || state.liveId)
-  store.live.isLive = Boolean(state.liveIsLive || state.roomIsLive || state.liveId)
-  if (Number.isFinite(Number(state.onlineCount))) {
-    store.room.onlineCount = Number(state.onlineCount)
-  }
-  if (Array.isArray(state.danmakuList)) {
-    store.room.danmakuList = state.danmakuList
-  }
-}
-
-async function publishFloatRuntimeState() {
-  if (isMiniWindowProcess.value) {
-    return
-  }
-  try {
-    await setSharedFloatState(JSON.stringify(buildFloatRuntimeState()))
-  } catch {
-  }
-}
-
-async function syncFloatRuntimeState() {
-  if (!isMiniWindowProcess.value) {
-    return
-  }
-  try {
-    const payload = await getSharedFloatState()
-    if (!payload) {
-      return
-    }
-    applyFloatRuntimeState(JSON.parse(payload))
-  } catch {
-  }
 }
 
 function handleWindowDrag(event) {
@@ -2854,7 +2803,7 @@ let refreshTimer = 0
 let obsStatusTimer = 0
 let tickerTimer = 0
 let diagnosticTimer = 0
-let floatRuntimeTimer = 0
+let stopMiniHotkey = null
 let coverPreviewRequest = 0
 
 watch(() => store.profileSaveError, (error) => {
@@ -3012,9 +2961,6 @@ const stopTts = () => {
 }
 
 onMounted(async () => {
-  loadTTSVoices().catch(() => {})
-  updateExtremeNarrowSidebar()
-  window.addEventListener("resize", updateExtremeNarrowSidebar)
   window.addEventListener("wheel", handleFloatWheel, { passive: false })
   window.addEventListener("keydown", handleFloatScaleShortcut)
   window.addEventListener("mousedown", handleFloatMouseDown, true)
@@ -3023,22 +2969,41 @@ onMounted(async () => {
   window.addEventListener("blur", handleFloatMouseUp)
   document.addEventListener("mouseleave", handleFloatMouseUp)
   isMiniWindowProcess.value = await isMiniMode()
-  await initializeNativeRuntime()
-  if (!isMiniWindowProcess.value) {
-    await store.loadFromBackend()
-    pushOverlayStyle()
-    const refreshOBS = () => store.refreshObsStatus().catch(() => {})
-    refreshOBS()
-    obsStatusTimer = window.setInterval(refreshOBS, 2000)
-    await store.restoreSession().catch((error) => showToast(`恢复会话失败：${error.message}`))
-    refreshTimer = window.setInterval(() => {
-      if (store.isLoggedIn) {
-        store.loadRoom()
-        store.loadManagerList().catch(() => {})
-        store.loadTranscodeInfo().catch(() => {})
+  if (isMiniWindowProcess.value) {
+    floatDanmakuActive.value = true
+    miniView.start()
+    if (nativeFloatWindow) {
+      if (floatScale.value !== 1) {
+        setWindowSize(
+          Math.round(FLOAT_BASE_WIDTH * floatScale.value),
+          Math.round(FLOAT_BASE_HEIGHT * floatScale.value),
+        ).catch(() => {})
       }
-    }, 8000)
+      stopMiniHotkey = onClickThroughToggle(toggleClickThrough)
+      setMouseClickThroughHotkey(clickThroughHotkey.value.mods, clickThroughHotkey.value.vk).catch(() => {})
+      window.addEventListener("keydown", handleHotkeyCapture, true)
+      if (localStorage.getItem(FLOAT_CLICK_THROUGH_KEY) === "1") setClickThroughMode(true)
+    }
+    return
   }
+
+  loadTTSVoices().catch(() => {})
+  updateExtremeNarrowSidebar()
+  window.addEventListener("resize", updateExtremeNarrowSidebar)
+  await initializeNativeRuntime()
+  await store.loadFromBackend()
+  pushOverlayStyle()
+  const refreshOBS = () => store.refreshObsStatus().catch(() => {})
+  refreshOBS()
+  obsStatusTimer = window.setInterval(refreshOBS, 2000)
+  await store.restoreSession().catch((error) => showToast(`恢复会话失败：${error.message}`))
+  refreshTimer = window.setInterval(() => {
+    if (store.isLoggedIn) {
+      store.loadRoom()
+      store.loadManagerList().catch(() => {})
+      store.loadTranscodeInfo().catch(() => {})
+    }
+  }, 8000)
   tickerTimer = window.setInterval(() => {
     store.room.ticker++
   }, 1000)
@@ -3046,36 +3011,6 @@ onMounted(async () => {
   // 启动开播体检定时器
   updateDiagnosticData()
   diagnosticTimer = window.setInterval(updateDiagnosticData, 3000)
-
-  if (isMiniWindowProcess.value) {
-    floatDanmakuActive.value = true
-    // 按上次保存的缩放比例同步原生窗口尺寸
-    if (floatScale.value !== 1) {
-      setWindowSize(
-        Math.round(FLOAT_BASE_WIDTH * floatScale.value),
-        Math.round(FLOAT_BASE_HEIGHT * floatScale.value),
-      ).catch(() => {})
-    }
-    await syncFloatRuntimeState()
-    floatRuntimeTimer = window.setInterval(syncFloatRuntimeState, 1000)
-
-    // 监听全局热键切换鼠标穿透
-    onClickThroughToggle(toggleClickThrough)
-    // 把保存的热键同步给后端（确保前后端一致；默认值幂等也无妨）
-    setMouseClickThroughHotkey(
-      clickThroughHotkey.value.mods,
-      clickThroughHotkey.value.vk,
-    ).catch(() => {})
-    // 全局 keydown 监听用于"按下捕获热键"，capture 阶段优先抢截
-    window.addEventListener("keydown", handleHotkeyCapture, true)
-    // 恢复上次的穿透偏好（仅当用户主动开启过才恢复，避免冷启动突然进入穿透）
-    if (localStorage.getItem(FLOAT_CLICK_THROUGH_KEY) === "1") {
-      setClickThroughMode(true)
-    }
-  } else {
-    await publishFloatRuntimeState()
-    floatRuntimeTimer = window.setInterval(publishFloatRuntimeState, 1000)
-  }
 })
 
 onUnmounted(() => {
@@ -3083,7 +3018,8 @@ onUnmounted(() => {
   window.clearInterval(obsStatusTimer)
   window.clearInterval(tickerTimer)
   window.clearInterval(diagnosticTimer)
-  window.clearInterval(floatRuntimeTimer)
+  if (isMiniWindowProcess.value) miniView.close()
+  stopMiniHotkey?.()
   window.clearTimeout(sidebarToggleFlashTimer)
   window.removeEventListener("resize", updateExtremeNarrowSidebar)
   window.removeEventListener("wheel", handleFloatWheel)

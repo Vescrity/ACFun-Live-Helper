@@ -41,7 +41,6 @@ func main() {
 		if app.backendURL == "" {
 			log.Fatal("悬浮窗未取得主实例的后端地址")
 		}
-		app.overlayURL = os.Getenv("ACLIVE_PARENT_OVERLAY_URL")
 	} else {
 		if err := app.startBackend(); err != nil {
 			log.Fatalf("无法启动内嵌后端: %v", err)

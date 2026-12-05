@@ -46,6 +46,14 @@ func TestEmbeddedSessionAccess(t *testing.T) {
 			}
 			defer conn.Close()
 			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			if tc.url == server.MiniURL() {
+				var initial struct {
+					Type int `json:"type"`
+				}
+				if err := conn.ReadJSON(&initial); err != nil || initial.Type != miniStateType {
+					t.Fatalf("missing initial mini state: %+v (%v)", initial, err)
+				}
+			}
 			if err := conn.WriteJSON(map[string]any{"type": tc.kind, "requestID": "test"}); err != nil {
 				t.Fatal(err)
 			}

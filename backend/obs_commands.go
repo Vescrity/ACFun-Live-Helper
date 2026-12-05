@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-
-	"github.com/valyala/fastjson"
 )
 
 type obsCommandResult struct {
@@ -141,45 +139,9 @@ type obsLiveOutput struct {
 	ended    bool
 }
 
-// The account lock orders AcFun observations and successful manual stop commands.
-func (s *Server) observeOBSScene(account *session, kind int, requestedLiveID string, outputID uint64, response string) {
-	var p fastjson.Parser
-	message, err := p.Parse(response)
-	if err != nil || message.GetInt("result") != 1 {
-		return
-	}
-	data := message.Get("data")
-	if data == nil || data.Type() != fastjson.TypeObject {
-		return
-	}
+func (s *Server) endOBSScene(account *session, liveID string) {
 	scene := &account.obsLive
-	if kind != stopLiveType {
-		value := data.Get("liveID")
-		if value == nil || value.Type() != fastjson.TypeString {
-			return
-		}
-		liveID := string(data.GetStringBytes("liveID"))
-		if liveID != "" {
-			if kind == startLiveType {
-				s.obs.cancelAutoStart("已手动开播")
-			}
-			if scene.liveID != liveID {
-				*scene = obsLiveOutput{liveID: liveID, outputID: outputID}
-			} else if !scene.ended && scene.outputID == 0 {
-				scene.outputID = outputID
-			}
-			return
-		}
-		if kind == startLiveType {
-			return
-		}
-	} else {
-		s.obs.cancelAutoStart("已手动关播")
-		if requestedLiveID == "" || requestedLiveID != scene.liveID {
-			return
-		}
-	}
-	if scene.liveID == "" || scene.ended {
+	if liveID == "" || scene.liveID != liveID || scene.ended {
 		return
 	}
 	scene.ended = true

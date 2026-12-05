@@ -38,10 +38,6 @@ export function GetOverlayBaseUrl() {
   return window['go']['main']['App']['GetOverlayBaseUrl']();
 }
 
-export function GetSharedFloatState() {
-  return window['go']['main']['App']['GetSharedFloatState']();
-}
-
 export function GetSystemFonts() {
   return window['go']['main']['App']['GetSystemFonts']();
 }
@@ -92,10 +88,6 @@ export function SetMouseClickThrough(arg1) {
 
 export function SetMouseClickThroughHotkey(arg1, arg2) {
   return window['go']['main']['App']['SetMouseClickThroughHotkey'](arg1, arg2);
-}
-
-export function SetSharedFloatState(arg1) {
-  return window['go']['main']['App']['SetSharedFloatState'](arg1);
 }
 
 export function SetWindowSize(arg1, arg2) {

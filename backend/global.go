@@ -33,6 +33,7 @@ const (
 	QRCodeLoginSuccessType
 	getSessionType
 	logoutType
+	miniStateType
 )
 
 // 命令类型
@@ -176,6 +177,7 @@ type wsConn struct {
 	writeMu    sync.Mutex
 	remoteAddr string
 	server     *Server
+	isMini     bool
 	account    *session
 	client     *acLive
 }
