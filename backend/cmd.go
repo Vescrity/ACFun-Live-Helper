@@ -76,7 +76,6 @@ var cmdDispatch = map[int]func(*acLive, *fastjson.Value, string) string{
 	getPlaybackType:         (*acLive).getPlayback,
 	getAllGiftListType:      (*acLive).getAllGiftList,
 	getWalletBalanceType:    (*acLive).getWalletBalance,
-	getUserLiveInfoType:     (*acLive).getUserLiveInfo,
 	getAllLiveListType:      (*acLive).getAllLiveList,
 	getLiveDataType:         (*acLive).getLiveData,
 	getGiftListType:         (*acLive).getGiftList,
@@ -114,7 +113,7 @@ func (conn *wsConn) login(ctx context.Context, revision uint64, account, passwor
 	if err != nil {
 		return fmt.Sprintf(respErrJSON, loginType, quote(reqID), reqHandleErr, quote(err.Error()))
 	}
-	client, err := acfundanmu.NewAcFunLive(acfundanmu.SetCookies(cookies), acfundanmu.SetDanmuClient(danmuClient()))
+	client, err := acfundanmu.NewAcFunLive(acfundanmu.SetCookies(cookies), acfundanmu.SetDanmuClient(conn.server.danmuClient()))
 	if err != nil {
 		return fmt.Sprintf(respErrJSON, loginType, quote(reqID), reqHandleErr, quote(err.Error()))
 	}
@@ -144,7 +143,7 @@ func (conn *wsConn) loginWithQRCode(ctx context.Context, revision uint64, reqID 
 		return fmt.Sprintf(respNoDataJSON, QRCodeLoginCancelType, quote(reqID))
 	}
 
-	newAC, err := acfundanmu.NewAcFunLive(acfundanmu.SetCookies(cookies), acfundanmu.SetDanmuClient(danmuClient()))
+	newAC, err := acfundanmu.NewAcFunLive(acfundanmu.SetCookies(cookies), acfundanmu.SetDanmuClient(conn.server.danmuClient()))
 	if err != nil {
 		conn.debug("loginWithQRCode() error: %v", err)
 		return fmt.Sprintf(respErrJSON, QRCodeLoginType, quote(reqID), reqHandleErr, quote(err.Error()))
@@ -578,29 +577,4 @@ func (ac *acLive) postBrowserCommentOnce(token *acfundanmu.TokenInfo, form *fast
 	defer resp.Body.Close()
 
 	return io.ReadAll(resp.Body)
-}
-
-func (ac *acLive) broadcastSelfComment(liverUID int64, userID int64, nickname string, avatar string, content string) {
-	if server_ch == nil {
-		return
-	}
-	payload := map[string]any{
-		"danmuInfo": map[string]any{
-			"sendTime": time.Now().UnixMilli(),
-			"userInfo": map[string]any{
-				"userID":   userID,
-				"nickname": nickname,
-				"avatar":   avatar,
-			},
-		},
-		"content": content,
-	}
-	data, err := json.Marshal(payload)
-	if err != nil {
-		ac.conn.debug("sendComment() synthetic echo marshal error: %v", err)
-		return
-	}
-	server_ch.Broadcast(&broadcastMsg{
-		Message: fmt.Sprintf(danmuJSON, liverUID, commentType, string(data)),
-	})
 }

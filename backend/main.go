@@ -11,13 +11,10 @@ import (
 	"net"
 	"net/http"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/orzogc/acfundanmu"
-	"github.com/segmentio/encoding/json"
-	"github.com/ugjka/messenger"
 	"github.com/valyala/fastjson"
 )
 
@@ -69,12 +66,18 @@ func newAcFunLiveWithRetry(opts ...acfundanmu.Option) (*acfundanmu.AcFunLive, er
 
 type Server struct {
 	httpServer      *http.Server
+	ctx             context.Context
+	cancel          context.CancelFunc
 	port            int
 	mu              sync.Mutex
 	clients         map[*websocket.Conn]struct{}
-	overlayMu       sync.Mutex
-	overlay         *danmuSubscription
+	danmuMu         sync.Mutex
+	danmu           *danmuSubscription
+	listenDanmu     danmuListener
 	onDanmu         func(string)
+	debugEnabled    bool
+	tcp             bool
+	logAll          bool
 	accessKey       string
 	miniKey         string
 	sessionMu       sync.Mutex
@@ -83,7 +86,7 @@ type Server struct {
 	loadCredential  func() ([]byte, error)
 	saveCredential  func([]byte) error
 	obs             *obsController
-	mini            miniView
+	view            roomFeed
 }
 
 // Start binds the loopback listener before returning the server to the caller.
@@ -97,19 +100,17 @@ func Start(opts Options) (*Server, error) {
 		return nil, err
 	}
 
-	debugFlag := opts.Debug || opts.LogAll
-	tcpFlag := opts.TCP
-	logAllFlag := opts.LogAll
-	isDebug = &debugFlag
-	isTCP = &tcpFlag
-	isLogAll = &logAllFlag
-
-	server_ch = messenger.New(1024, false)
-
+	ctx, cancel := context.WithCancel(context.Background())
 	server := &Server{
+		ctx:            ctx,
+		cancel:         cancel,
 		port:           listener.Addr().(*net.TCPAddr).Port,
 		clients:        make(map[*websocket.Conn]struct{}),
+		listenDanmu:    listenAcFunDanmu,
 		onDanmu:        opts.OnDanmu,
+		debugEnabled:   opts.Debug || opts.LogAll,
+		tcp:            opts.TCP,
+		logAll:         opts.LogAll,
 		accessKey:      hex.EncodeToString(key[:32]),
 		miniKey:        hex.EncodeToString(key[32:]),
 		loadCredential: opts.LoadCredential,
@@ -128,7 +129,12 @@ func Start(opts Options) (*Server, error) {
 			log.Printf("acfunlive-backend WebSocket server error: %v", err)
 		}
 	}()
-	debug("WebSocket server is listening on %s", listener.Addr())
+	if opts.LoadCredential != nil {
+		go server.restoreSavedSession()
+	}
+	if server.debugEnabled {
+		log.Printf("WebSocket server is listening on %s", listener.Addr())
+	}
 	return server, nil
 }
 
@@ -141,6 +147,7 @@ func (server *Server) MiniURL() string {
 }
 
 func (server *Server) Close() error {
+	server.cancel()
 	if server.obs != nil {
 		server.obs.close()
 	}
@@ -157,31 +164,22 @@ func (server *Server) Close() error {
 	return err
 }
 
-func danmuClient() acfundanmu.DanmuClient {
-	if *isTCP {
+func (server *Server) danmuClient() acfundanmu.DanmuClient {
+	if server.tcp {
 		return &acfundanmu.TCPDanmuClient{}
 	}
 	return &acfundanmu.WebSocketDanmuClient{}
 }
 
-// 打印调试信息
-func debug(format string, v ...interface{}) {
-	if *isDebug {
-		log.Printf(format, v...)
-	}
-}
-
-// 打印调试信息
 func (conn *wsConn) debug(format string, v ...interface{}) {
-	if *isDebug {
+	if conn.server.debugEnabled {
 		addr := fmt.Sprintf("[%s] ", conn.remoteAddr)
 		log.Printf(addr+format, v...)
 	}
 }
 
-// 打印调试信息，isLogAll 为 true 才会打印
 func (conn *wsConn) debugAll(format string, v ...interface{}) {
-	if *isDebug && *isLogAll {
+	if conn.server.logAll {
 		addr := fmt.Sprintf("[%s] ", conn.remoteAddr)
 		log.Printf(addr+format, v...)
 	}
@@ -189,13 +187,13 @@ func (conn *wsConn) debugAll(format string, v ...interface{}) {
 
 // 发送 WebSocket 消息
 func (conn *wsConn) send(msg string) error {
-	conn.debugAll("Send message: %s", msg)
+	conn.debugAll("Sending WebSocket message (%d bytes)", len(msg))
 	conn.writeMu.Lock()
 	defer conn.writeMu.Unlock()
 	_ = conn.c.SetWriteDeadline(time.Now().Add(timeout))
 	err := conn.c.WriteMessage(websocket.TextMessage, []byte(msg))
 	if err != nil {
-		conn.debug("Failed to send message: %s, error: %v", msg, err)
+		conn.debug("Failed to send WebSocket message: %v", err)
 	}
 	return err
 }
@@ -244,44 +242,12 @@ func (server *Server) wsHandler(w http.ResponseWriter, r *http.Request) {
 
 	var pool fastjson.ParserPool
 	var msg []byte
-	var clientID atomic.Value
-	clientID.Store("")
-	// map(int64, *acLive)
-	acMap := new(sync.Map)
 
 	if mini {
 		c.SetReadLimit(16 << 10)
-		if err := server.mini.attach(ctx, conn); err != nil {
-			return
-		}
-	} else {
-		forwardCh, err := server_ch.Sub()
-		if err != nil {
-			conn.debug("Server's main channel has been killed")
-			return
-		}
-		defer server_ch.Unsub(forwardCh)
-		go func() {
-			for msg := range forwardCh {
-				id := clientID.Load().(string)
-				switch msg := msg.(type) {
-				case *forwardMsg:
-					if msg.clientID == "" || msg.clientID == id {
-						data, err := json.Marshal(msg)
-						if err != nil {
-							conn.debug("Forward message error: cannot marshal to json: %+v", msg)
-							go conn.send(fmt.Sprintf(respErrJSON, forwardDataType, quote(msg.requestID), reqHandleErr, quote(err.Error())))
-						} else {
-							go conn.send(fmt.Sprintf(respJSON, forwardDataType, quote(msg.requestID), string(data)))
-						}
-					}
-				case *broadcastMsg:
-					if msg.clientID == "" || msg.clientID == id {
-						go conn.send(msg.Message)
-					}
-				}
-			}
-		}()
+	}
+	if err := server.view.attach(ctx, conn); err != nil {
+		return
 	}
 
 	for {
@@ -298,7 +264,7 @@ func (server *Server) wsHandler(w http.ResponseWriter, r *http.Request) {
 		v, err := p.ParseBytes(msg)
 		if err != nil {
 			conn.debug("Invalid JSON in WebSocket request")
-			go conn.send(fmt.Sprintf(respErrJSON, 0, "", jsonParseErr, quote("Invalid JSON")))
+			go conn.send(fmt.Sprintf(respErrJSON, 0, quote(""), jsonParseErr, quote("Invalid JSON")))
 			pool.Put(p)
 			continue
 		}
@@ -335,21 +301,6 @@ func (server *Server) wsHandler(w http.ResponseWriter, r *http.Request) {
 				_ = conn.send(response)
 			}()
 			pool.Put(p)
-		case setClientIDType:
-			clientID.Store(string(v.GetStringBytes("data", "clientID")))
-			go conn.send(fmt.Sprintf(respNoDataJSON, setClientIDType, quote(reqID)))
-			pool.Put(p)
-		case requestForwardDataType:
-			msg := new(forwardMsg)
-			msg.requestID = reqID
-			msg.SourceID = clientID.Load().(string)
-			msg.clientID = string(v.GetStringBytes("data", "clientID"))
-			msg.Message = string(v.GetStringBytes("data", "message"))
-			go func() {
-				server_ch.Broadcast(msg)
-				_ = conn.send(fmt.Sprintf(respNoDataJSON, requestForwardDataType, quote(reqID)))
-			}()
-			pool.Put(p)
 		case obsStatusType, obsConnectType, obsDisconnectType, obsSyncSourceType, obsPushConfigType, obsStartType, obsStopType:
 			userID := string(v.GetStringBytes("userID"))
 			var options liveStartOptions
@@ -361,7 +312,7 @@ func (server *Server) wsHandler(w http.ResponseWriter, r *http.Request) {
 		default:
 			go func() {
 				defer pool.Put(p)
-				conn.handleSessionCommand(ctx, cancel, acMap, reqType, reqID, v)
+				conn.handleSessionCommand(ctx, reqType, reqID, v)
 			}()
 		}
 	}

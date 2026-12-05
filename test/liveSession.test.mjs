@@ -49,7 +49,6 @@ test("a late summary updates the original account and broadcast", { timeout: 500
   const summaryReply = Promise.withResolvers()
   store.request = async (type, data) => {
     if (type === BackendTypes.STOP_LIVE) return { duration: 60_000 }
-    if (type === BackendTypes.STOP_DANMU) return {}
     assert.equal(type, BackendTypes.GET_SUMMARY)
     assert.equal(data.liveID, "previous-live")
     summaryRequested.resolve()
@@ -83,27 +82,19 @@ test("a late summary updates the original account and broadcast", { timeout: 500
   assert.equal(store.summary.timeline[0].onlineCount, 5)
 })
 
-test("a danmaku disconnect leaves an ongoing broadcast and OBS running", { timeout: 5000 }, async () => {
+test("a danmaku disconnect leaves an ongoing broadcast and OBS running", () => {
   const store = createLiveStore()
-  const newSubscription = Promise.withResolvers()
   const startedAt = store.room.liveStartTime
   const unexpectedRequests = []
   store.obs.enabled = true
   store.obs.stopStreamingAfterClose = true
   store.request = async (type) => {
-    if (type === BackendTypes.GET_USER_LIVE_INFO) return { liveID: "previous-live", onlineCount: 12 }
-    if (type === BackendTypes.GET_WATCHING_LIST) return []
-    if (type === BackendTypes.GET_DANMU) {
-      newSubscription.resolve()
-      return {}
-    }
     unexpectedRequests.push(type)
     return {}
   }
 
   try {
-    store.handleDanmuMessage({ type: BackendDanmuTypes.DANMU_STOP, liverUID: 100 })
-    await newSubscription.promise
+    store.handleDanmuMessage({ type: BackendDanmuTypes.DANMU_STOP, liverUID: 100, liveID: "previous-live" })
     assert.equal(store.live.isLive, true)
     assert.equal(store.room.liveId, "previous-live")
     assert.equal(store.room.liveStartTime, startedAt)

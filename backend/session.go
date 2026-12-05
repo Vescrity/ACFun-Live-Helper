@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"strconv"
-	"sync"
 
 	"github.com/orzogc/acfundanmu"
 	"github.com/segmentio/encoding/json"
@@ -13,14 +13,18 @@ import (
 )
 
 type session struct {
-	client  *acfundanmu.AcFunLive
-	ctx     context.Context
-	cancel  context.CancelFunc
-	obsLive obsLiveOutput
+	client          *acfundanmu.AcFunLive
+	ctx             context.Context
+	cancel          context.CancelFunc
+	uid             int64
+	obsLive         obsLiveOutput
+	room            *acfundanmu.UserLiveInfo
+	roomErr         error
+	lastEndedLiveID string
 }
 
 func (s *session) userID() string {
-	return strconv.FormatInt(s.client.GetUserID(), 10)
+	return strconv.FormatInt(s.uid, 10)
 }
 
 func sessionResponse(kind int, reqID, userID string) string {
@@ -28,6 +32,9 @@ func sessionResponse(kind int, reqID, userID string) string {
 }
 
 func (s *Server) loadSession() (*session, error) {
+	if err := s.ctx.Err(); err != nil {
+		return nil, err
+	}
 	if s.session != nil || s.loadCredential == nil {
 		return s.session, nil
 	}
@@ -39,23 +46,36 @@ func (s *Server) loadSession() (*session, error) {
 	if err := json.Unmarshal(data, &token); err != nil || token.UserID <= 0 || len(token.Cookies) == 0 {
 		return nil, errors.New("保存的 AcFun 登录凭据无效")
 	}
-	client, err := newAcFunLiveWithRetry(acfundanmu.SetTokenInfo(&token), acfundanmu.SetDanmuClient(danmuClient()))
+	client, err := newAcFunLiveWithRetry(acfundanmu.SetTokenInfo(&token), acfundanmu.SetDanmuClient(s.danmuClient()))
 	if err != nil {
+		return nil, err
+	}
+	if err := s.ctx.Err(); err != nil {
 		return nil, err
 	}
 	s.installSession(client)
 	return s.session, nil
 }
 
+func (s *Server) restoreSavedSession() {
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
+	if _, err := s.loadSession(); err != nil && s.ctx.Err() == nil {
+		log.Print("AcFun 会话未能在启动时恢复，可以在主窗口重试或重新登录")
+	}
+}
+
 func (s *Server) installSession(client *acfundanmu.AcFunLive) {
 	if client == nil {
 		s.session = nil
-		s.mini.changeAccount(nil, "")
+		s.view.changeAccount(nil, "")
 		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s.session = &session{client: client, ctx: ctx, cancel: cancel}
-	s.mini.changeAccount(s.session, s.session.userID())
+	ctx, cancel := context.WithCancel(s.ctx)
+	account := &session{client: client, ctx: ctx, cancel: cancel, uid: client.GetUserID()}
+	s.session = account
+	s.view.changeAccount(account, account.userID())
+	go s.watchRoom(account)
 }
 
 func (s *Server) setSession(client *acfundanmu.AcFunLive) {
@@ -73,7 +93,7 @@ func (conn *wsConn) acceptLogin(ctx context.Context, revision uint64, client *ac
 	s := conn.server
 	s.sessionMu.Lock()
 	defer s.sessionMu.Unlock()
-	if ctx.Err() != nil || s.sessionRevision != revision {
+	if ctx.Err() != nil || s.ctx.Err() != nil || s.sessionRevision != revision {
 		return fmt.Sprintf(respErrJSON, kind, quote(reqID), reqHandleErr, quote("登录已被取消或账号已切换"))
 	}
 	data, err := json.Marshal(client.GetTokenInfo())
@@ -87,7 +107,7 @@ func (conn *wsConn) acceptLogin(ctx context.Context, revision uint64, client *ac
 	return sessionResponse(kind, reqID, s.session.userID())
 }
 
-func (conn *wsConn) handleSessionCommand(ctx context.Context, cancel context.CancelFunc, subscriptions *sync.Map, kind int, reqID string, v *fastjson.Value) {
+func (conn *wsConn) handleSessionCommand(ctx context.Context, kind int, reqID string, v *fastjson.Value) {
 	s := conn.server
 	s.sessionMu.Lock()
 	defer s.sessionMu.Unlock()
@@ -124,54 +144,46 @@ func (conn *wsConn) handleSessionCommand(ctx context.Context, cancel context.Can
 		reply(fmt.Sprintf(respNoDataJSON, kind, quote(reqID)))
 		return
 	}
-	uid := v.GetInt64("data", "liverUID")
 	if conn.account != account {
 		conn.account = account
 		conn.client = &acLive{conn: conn, ac: account.client}
 	}
 	ac := conn.client
 	switch kind {
-	case getDanmuType, stopDanmuType:
-		if uid < 1 {
-			fail(invalidReqData, "缺少直播间 UID")
+	case restartDanmuType:
+		liveID := string(v.GetStringBytes("data", "liveID"))
+		if !s.view.canComment(account, liveID) {
+			fail(invalidReqData, "直播场次已变更或暂未确认")
 			return
 		}
-		if kind == getDanmuType {
-			conn.getDanmu(ctx, cancel, subscriptions, account, uid, reqID)
-		} else {
-			reply(stopDanmu(subscriptions, uid, reqID))
-		}
+		s.reconcileDanmu(account, liveID, true)
+		reply(fmt.Sprintf(respNoDataJSON, kind, quote(reqID)))
 	case sendCommentType:
-		if conn.isMini && (uid != account.client.GetUserID() || !s.mini.canComment(account, string(v.GetStringBytes("data", "liveID")))) {
+		uid := v.GetInt64("data", "liverUID")
+		if uid != account.uid || !s.view.canComment(account, string(v.GetStringBytes("data", "liveID"))) {
 			fail(invalidReqData, "当前直播间已变更或状态待确认，请稍后再发送")
 			return
 		}
-		if entry, ok := subscriptions.Load(uid); ok {
-			subscription := entry.(*danmuSubscription)
-			select {
-			case <-subscription.ready:
-				if subscription.account == account && subscription.client != nil && subscription.ctx.Err() == nil {
-					ac = subscription.client
-				}
-			default:
-			}
-		}
 		reply(ac.sendComment(v, reqID))
+	case getUserLiveInfoType:
+		if v.GetInt64("data", "userID") == account.uid {
+			if v.GetBool("data", "refresh") {
+				s.refreshRoom(account)
+			}
+			reply(account.roomReply(reqID))
+		} else {
+			reply(ac.getUserLiveInfo(v, reqID))
+		}
 	case getLiveCutInfoType:
 		reply(ac.getLiveCutInfo(v, reqID))
 	default:
 		if handle, ok := cmdDispatch[kind]; ok {
-			switch {
-			case kind == startLiveType || kind == stopLiveType || kind == getLiveStatusType ||
-				(kind == getUserLiveInfoType && v.GetInt64("data", "userID") == ac.ac.GetUserID()):
-				var outputID uint64
-				if s.obs != nil {
-					outputID = s.obs.status().OutputID
-				}
+			if kind == startLiveType || kind == stopLiveType {
+				outputID := s.obsOutputID()
 				response := handle(ac, v, reqID)
 				s.observeBroadcastReply(account, kind, string(v.GetStringBytes("data", "liveID")), outputID, response)
 				reply(response)
-			default:
+			} else {
 				reply(handle(ac, v, reqID))
 			}
 		} else {
