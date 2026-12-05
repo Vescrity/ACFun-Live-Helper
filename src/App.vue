@@ -1276,11 +1276,9 @@
       <section v-if="store.activeTab === 'stats'" class="stats-page-grid">
         <div class="panel">
           <div class="panel-head">
-            <h3>本场直播</h3>
-            <span>{{ store.summary.endedAt ? "已生成" : "关播后显示" }}</span>
+            <h3>最近一场直播</h3>
+            <span>{{ store.summary.summaryPending ? "等待 AcFun 总结" : store.summary.endedAt ? "已获取总结" : "关播后显示" }}</span>
           </div>
-          <!-- 显示条件用 endedAt：startLive 阶段就有 summary.liveId，但只有关播后才会有 endedAt，
-               避免在直播中显示一份只有 LiveID + 00:00:00 的"伪总结"。 -->
           <dl v-if="store.summary.endedAt" class="summary-list">
             <div><dt>LiveID</dt><dd>{{ store.summary.liveId }}</dd></div>
             <div><dt>时长</dt><dd>{{ store.summary.duration }}</dd></div>
@@ -1322,11 +1320,12 @@
             <h3>直播历史</h3>
             <span>{{ store.liveHistory.length }} 场</span>
           </div>
+          <p v-if="store.journal.error" role="status">{{ store.journal.error }}</p>
           <div v-if="store.liveHistory.length" class="history-list">
             <article v-for="item in store.liveHistory" :key="item.liveId" class="history-item">
               <div>
                 <strong>{{ item.title || item.liveId }}</strong>
-                <span>{{ item.endedAt }} / {{ item.liveId }}</span>
+                <span>{{ item.endedAt }} / {{ item.liveId }}{{ item.summaryPending ? " · 总结待补" : "" }}</span>
               </div>
               <dl>
                 <div><dt>时长</dt><dd>{{ item.duration }}</dd></div>
@@ -1356,7 +1355,7 @@
                 >
                   <Download :size="14" />
                 </button>
-                <button class="small-icon danger" title="删除记录" @click="store.removeLiveRecord(item.liveId)">
+                <button class="small-icon danger" title="删除记录" @click="run(() => store.removeLiveRecord(item.liveId), '已删除记录')">
                   <Trash2 :size="14" />
                 </button>
               </div>
@@ -2807,6 +2806,9 @@ let stopMiniHotkey = null
 let coverPreviewRequest = 0
 
 watch(() => store.profileSaveError, (error) => {
+  if (error) showToast(error)
+})
+watch(() => store.journal.error, (error) => {
   if (error) showToast(error)
 })
 

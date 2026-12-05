@@ -33,8 +33,38 @@ func (a *App) readProfileState() (profileState, error) {
 	if state == nil {
 		return nil, errors.New("配置文件应为 JSON 对象")
 	}
-	delete(state, `["account"]`)
+	for key := range state {
+		var path []string
+		if json.Unmarshal([]byte(key), &path) == nil && len(path) != 0 && backendOnlyStateField(path[0]) {
+			delete(state, key)
+		}
+	}
 	return state, nil
+}
+
+func backendOnlyStateField(root string) bool {
+	switch root {
+	case "account", "liveHistory", "liveHistoryByUser", "liveDailyStatsByUser", "liveTimerByUser", "liveSummaryByUser":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateSharedKey(key string) error {
+	var path []string
+	if err := json.Unmarshal([]byte(key), &path); err != nil || len(path) < 1 || len(path) > 2 {
+		return errors.New("配置字段格式错误")
+	}
+	if backendOnlyStateField(path[0]) {
+		return errors.New("账号会话和直播记录由后端保存")
+	}
+	for _, part := range path {
+		if part == "" || part == "__proto__" || part == "constructor" || part == "prototype" {
+			return errors.New("无效的配置字段")
+		}
+	}
+	return nil
 }
 
 func (a *App) GetSharedState() (string, error) {
@@ -66,17 +96,13 @@ func (a *App) PatchSharedState(payload string) error {
 		return err
 	}
 	for key := range patch.Set {
-		var path []string
-		if err := json.Unmarshal([]byte(key), &path); err != nil || len(path) < 1 || len(path) > 3 {
-			return errors.New("配置字段格式错误")
+		if err := validateSharedKey(key); err != nil {
+			return err
 		}
-		if path[0] == "account" {
-			return errors.New("账号会话由后端保存")
-		}
-		for _, part := range path {
-			if part == "" || part == "__proto__" || part == "constructor" || part == "prototype" {
-				return errors.New("无效的配置字段")
-			}
+	}
+	for _, key := range patch.Remove {
+		if err := validateSharedKey(key); err != nil {
+			return err
 		}
 	}
 	if len(patch.Set) == 0 && len(patch.Remove) == 0 {

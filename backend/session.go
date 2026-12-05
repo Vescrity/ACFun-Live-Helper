@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"strconv"
+	"time"
 
 	"github.com/orzogc/acfundanmu"
 	"github.com/segmentio/encoding/json"
@@ -176,12 +177,35 @@ func (conn *wsConn) handleSessionCommand(ctx context.Context, kind int, reqID st
 		}
 	case getLiveCutInfoType:
 		reply(ac.getLiveCutInfo(v, reqID))
+	case getLiveJournalType:
+		view, err := s.journal.view(account.uid, v.GetInt("data", "revision"), time.Now())
+		if err != nil {
+			fail(reqHandleErr, err.Error())
+			return
+		}
+		data, err := json.Marshal(view)
+		if err != nil {
+			fail(reqHandleErr, err.Error())
+			return
+		}
+		reply(fmt.Sprintf(respJSON, kind, quote(reqID), data))
+	case deleteLiveRecordType:
+		liveID := string(v.GetStringBytes("data", "liveID"))
+		if liveID == "" {
+			fail(invalidReqData, "缺少直播场次")
+			return
+		}
+		if err := s.journal.remove(account.uid, liveID, time.Now()); err != nil {
+			fail(reqHandleErr, err.Error())
+			return
+		}
+		reply(fmt.Sprintf(respNoDataJSON, kind, quote(reqID)))
 	default:
 		if handle, ok := cmdDispatch[kind]; ok {
 			if kind == startLiveType || kind == stopLiveType {
 				outputID := s.obsOutputID()
 				response := handle(ac, v, reqID)
-				s.observeBroadcastReply(account, kind, string(v.GetStringBytes("data", "liveID")), outputID, response)
+				s.observeBroadcastReply(account, kind, string(v.GetStringBytes("data", "liveID")), string(v.GetStringBytes("data", "title")), outputID, response)
 				reply(response)
 			} else {
 				reply(handle(ac, v, reqID))

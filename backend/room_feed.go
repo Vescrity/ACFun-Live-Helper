@@ -110,7 +110,7 @@ func (m *roomFeed) danmu(account *session, liveID, message string, display bool)
 		}
 	}
 	m.sendLocked(message, true, toMini)
-	return toMini
+	return true
 }
 
 func (m *roomFeed) subscribe(mini bool) (string, chan string) {

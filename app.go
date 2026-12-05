@@ -238,6 +238,8 @@ func (a *App) startBackend() error {
 		LoadOBSSettings:   a.loadOBSSettings,
 		SaveOBSConnection: a.saveOBSConnection,
 		OverlayURL:        a.GetOverlayBaseUrl,
+		LoadLiveJournal:   a.loadLiveJournal,
+		SaveLiveJournal:   a.saveLiveJournal,
 	})
 	if err != nil {
 		return err

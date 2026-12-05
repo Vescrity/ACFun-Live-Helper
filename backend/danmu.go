@@ -122,8 +122,13 @@ func (s *Server) publishDanmu(sub *danmuSubscription, kind int, data any) {
 		return
 	}
 	frame := string(message)
-	if s.view.danmu(sub.account, sub.liveID, frame, display) && s.onDanmu != nil {
-		s.onDanmu(frame)
+	if s.view.danmu(sub.account, sub.liveID, frame, display) {
+		if kind == commentType {
+			s.journal.comment(sub.account.uid, sub.liveID)
+		}
+		if display && len(frame) <= 32<<10 && s.onDanmu != nil {
+			s.onDanmu(frame)
+		}
 	}
 }
 
