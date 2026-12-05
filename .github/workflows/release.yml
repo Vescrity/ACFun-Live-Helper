@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - ci/webui-platform-build
+      - ci/modernize
     tags:
       - "v*"
   workflow_dispatch:
@@ -58,6 +59,9 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Test frontend backend client
+        run: npm run test:backend-client
+
       - name: Build frontend
         run: npm run build
 
@@ -104,6 +108,12 @@ jobs:
         with:
           name: dist
           path: dist
+
+      - name: Test Go packages
+        if: ${{ matrix.goos == 'linux' && matrix.goarch == 'amd64' }}
+        env:
+          CGO_ENABLED: '0'
+        run: go test -mod=readonly ./...
 
       - name: Build & package
         shell: bash
