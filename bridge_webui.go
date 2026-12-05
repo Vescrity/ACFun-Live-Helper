@@ -12,6 +12,7 @@ import (
 )
 
 func registerWebUIHandlers(mux *http.ServeMux, app *App) {
+	mux.HandleFunc("/api/profile", jsonHandler(func() any { return app.GetProfileName() }))
 	mux.HandleFunc("/api/stats", jsonHandler(func() any { return app.GetSystemStats() }))
 	mux.HandleFunc("/api/delay", jsonHandler(func() any { return map[string]int{"delay": app.GetNetworkDelay()} }))
 	mux.HandleFunc("/api/fonts", jsonHandler(func() any { return app.GetSystemFonts() }))

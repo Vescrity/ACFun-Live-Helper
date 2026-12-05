@@ -12,6 +12,7 @@ import {
 import { ObsWebSocketClient } from "@/services/obsWebSocket"
 import { ttsService } from "@/services/ttsService"
 import { appendLog as appendNativeLog, readCoverFile, saveCoverImage, loadAppState, saveAppState } from "@/services/nativeBridge"
+import { profileStorageKey } from "@/services/profileStorage"
 
 const STORAGE_KEY = "aclivehelper.state.v1"
 let obsClient = null
@@ -24,7 +25,7 @@ const LIVE_TIMELINE_SAMPLE_INTERVAL_MS = 60000
 
 function loadSavedState() {
   try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}")
+    return JSON.parse(localStorage.getItem(profileStorageKey(STORAGE_KEY)) || "{}")
   } catch {
     return {}
   }
@@ -672,12 +673,12 @@ export const useLiveStore = defineStore("live", {
         ui: this.ui,
         tts: this.tts,
       }
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(stateObj))
+      localStorage.setItem(profileStorageKey(STORAGE_KEY), JSON.stringify(stateObj))
     },
     // 将当前完整配置保存到后端文件（供登入/登出时自动调用，或用户手动保存）
     async saveConfigToBackend() {
       try {
-        const raw = localStorage.getItem(STORAGE_KEY)
+        const raw = localStorage.getItem(profileStorageKey(STORAGE_KEY))
         if (raw) await saveAppState(raw)
       } catch { /* 后端不可用时忽略 */ }
     },
@@ -741,7 +742,7 @@ export const useLiveStore = defineStore("live", {
         // 加载当前用户的历史记录
         this.loadHistoryForCurrentUser()
         // 同步到 localStorage 作为本地缓存
-        localStorage.setItem(STORAGE_KEY, raw)
+        localStorage.setItem(profileStorageKey(STORAGE_KEY), raw)
         // 检测登录状态是否变化
         const currTokenInfo = this.tokenInfo
         const currUserId = this.userId

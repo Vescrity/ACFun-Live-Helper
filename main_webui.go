@@ -20,9 +20,19 @@ import (
 
 func main() {
 	port := flag.Int("port", 15369, "HTTP server port")
+	profileName := flag.String("profile", defaultProfileName, "configuration profile")
 	flag.Parse()
 
-	app := NewApp(false)
+	selectedProfile, err := openProfile(*profileName)
+	if err != nil {
+		log.Fatal(err)
+	}
+	lock, err := selectedProfile.lock()
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer lock.Close()
+	app := NewApp(selectedProfile, false)
 
 	if err := app.setupLogFile(); err != nil {
 		log.Printf("failed to setup log file: %v", err)
@@ -112,14 +122,4 @@ func openBrowser(url string) {
 	if err := cmd.Start(); err != nil {
 		log.Printf("failed to open browser: %v; please open %s manually", err, url)
 	}
-}
-
-// sharedWebviewDataPath is only needed by Wails mode.
-func sharedWebviewDataPath(profile string) string {
-	return ""
-}
-
-// consumeMiniLaunchToken is only needed by Wails mini process.
-func consumeMiniLaunchToken() bool {
-	return false
 }

@@ -1761,14 +1761,15 @@ import {
   onClickThroughToggle,
   getTTSVoices,
 } from "@/services/nativeBridge"
+import { profileStorageKey } from "@/services/profileStorage"
 import { ttsService } from "@/services/ttsService"
 
 
 const store = useLiveStore()
 
 // === 悬浮置顶弹幕窗状态与操作 ===
-const FLOAT_OPACITY_STORAGE_KEY = "aclivehelper.floatDanmaku.opacity"
-const FLOAT_SCALE_STORAGE_KEY = "aclivehelper.floatDanmaku.scale"
+const FLOAT_OPACITY_STORAGE_KEY = profileStorageKey("float.opacity")
+const FLOAT_SCALE_STORAGE_KEY = profileStorageKey("float.scale")
 const FLOAT_BASE_WIDTH = 360
 const FLOAT_BASE_HEIGHT = 580
 const FLOAT_MIN_SCALE = 0.7
@@ -1787,16 +1788,8 @@ function cycleFloatSettingsMode() {
   }
 }
 const floatCommentText = ref("")
-const savedFloatOpacity = Number(localStorage.getItem(FLOAT_OPACITY_STORAGE_KEY))
+const savedFloatOpacity = parseFloat(localStorage.getItem(FLOAT_OPACITY_STORAGE_KEY) ?? "")
 const floatOpacity = ref(Number.isFinite(savedFloatOpacity) ? Math.min(100, Math.max(0, savedFloatOpacity)) : 72)
-// 一次性迁移：早期版本 immediate watch 把 Number(null)=0 clamp 到 0.7 写入存储，导致默认值被污染
-const FLOAT_SCALE_MIGRATION_KEY = "aclivehelper.floatDanmaku.scale.migrated"
-if (!localStorage.getItem(FLOAT_SCALE_MIGRATION_KEY)) {
-  if (localStorage.getItem(FLOAT_SCALE_STORAGE_KEY) === "0.7") {
-    localStorage.removeItem(FLOAT_SCALE_STORAGE_KEY)
-  }
-  localStorage.setItem(FLOAT_SCALE_MIGRATION_KEY, "1")
-}
 const savedFloatScale = parseFloat(localStorage.getItem(FLOAT_SCALE_STORAGE_KEY) ?? "")
 const floatScale = ref(
   Number.isFinite(savedFloatScale)
@@ -1910,8 +1903,8 @@ async function toggleFloatAlwaysOnTop() {
 }
 
 // 鼠标穿透模式（用于无边框全屏游戏中避免鼠标被弹幕窗截胡）
-const FLOAT_CLICK_THROUGH_KEY = "aclivehelper.floatDanmaku.clickThrough"
-const FLOAT_HOTKEY_KEY = "aclivehelper.floatDanmaku.clickThroughHotkey"
+const FLOAT_CLICK_THROUGH_KEY = profileStorageKey("float.clickThrough")
+const FLOAT_HOTKEY_KEY = profileStorageKey("float.clickThroughHotkey")
 // Windows MOD_* 位掩码：与后端 modAlt/modCtrl/modShift/modWin 对应
 const HK_MOD_ALT = 1
 const HK_MOD_CTRL = 2

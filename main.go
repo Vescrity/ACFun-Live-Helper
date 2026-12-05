@@ -4,6 +4,7 @@ package main
 
 import (
 	"embed"
+	"flag"
 	"log"
 	"os"
 	"path/filepath"
@@ -20,13 +21,25 @@ import (
 var assets embed.FS
 
 func main() {
+	profileName := flag.String("profile", defaultProfileName, "configuration profile")
+	flag.Parse()
+	selectedProfile, err := openProfile(*profileName)
+	if err != nil {
+		log.Fatal(err)
+	}
 	isMini := consumeMiniLaunchToken()
 
 	if isMini {
 		go watchParentProcess()
+	} else {
+		lock, err := selectedProfile.lock()
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer lock.Close()
 	}
 
-	app := NewApp(isMini)
+	app := NewApp(selectedProfile, isMini)
 
 	appTitle := "AcFun Live Helper"
 	appWidth := 1320
@@ -50,9 +63,13 @@ func main() {
 	} else {
 		bgColour = &options.RGBA{R: 248, G: 243, B: 245, A: 255}
 	}
-	webviewDataPath := sharedWebviewDataPath("main")
+	view := "main"
 	if isMini {
-		webviewDataPath = sharedWebviewDataPath("mini")
+		view = "mini"
+	}
+	webviewDataPath := filepath.Join(selectedProfile.dir, "webview", view)
+	if err := os.MkdirAll(webviewDataPath, 0o700); err != nil {
+		log.Fatal(err)
 	}
 
 	appOptions := &options.App{
@@ -76,22 +93,9 @@ func main() {
 	}
 	setPlatformOptions(appOptions, webviewDataPath, isMini)
 
-	err := wails.Run(appOptions)
-	if err != nil {
+	if err := wails.Run(appOptions); err != nil {
 		log.Fatal(err)
 	}
-}
-
-func sharedWebviewDataPath(profile string) string {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return ""
-	}
-	path := filepath.Join(dir, "ACFun Live Helper", "webview", profile)
-	if err := os.MkdirAll(path, 0o755); err != nil {
-		return ""
-	}
-	return path
 }
 
 func consumeMiniLaunchToken() bool {

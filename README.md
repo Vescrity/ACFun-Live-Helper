@@ -306,7 +306,7 @@ Wails 构建产物默认位于 `build/bin/ACFun Live Helper.exe`。
 
 每个产物附带 `.sha256` 校验文件。
 
-首次启动会在 `%AppData%\aclivehelper` 创建账号配置目录（Windows）或 `~/.config/ACFun Live Helper`（Linux）。
+默认配置保存在系统配置目录下的 `ACFun Live Helper/profiles/profile-default`。启动时传入 `--profile <名称>` 可选择其他配置。退出当前实例后即可切换配置。WebUI 与 Wails 使用同一配置时，只能启动一个主实例。
 
 ## 已知问题 / FAQ
 
