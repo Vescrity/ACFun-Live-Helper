@@ -269,7 +269,7 @@ func (a *App) LaunchMiniWindow() error {
 		return err
 	}
 
-	cmd := exec.Command(exe)
+	cmd := exec.Command(exe, "--profile", a.profile.name)
 	cmd.Env = append(os.Environ(),
 		"ACLIVE_MINI_WINDOW=1",
 		"ACLIVE_MINI_TOKEN="+token,

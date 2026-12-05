@@ -27,6 +27,7 @@ import (
 )
 
 type App struct {
+	profile       profile
 	ctx           context.Context
 	cancel        context.CancelFunc
 	backendPort   int
@@ -52,15 +53,20 @@ type overlaySSEClient struct {
 	ch chan string
 }
 
-func NewApp(isMini bool) *App {
+func NewApp(selectedProfile profile, isMini bool) *App {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &App{
+		profile:       selectedProfile,
 		ctx:           ctx,
 		cancel:        cancel,
 		backendPort:   envInt("ACLIVE_BACKEND_PORT", backend.DefaultPort),
 		isMini:        isMini,
 		stopStatsChan: make(chan struct{}),
 	}
+}
+
+func (a *App) GetProfileName() string {
+	return a.profile.name
 }
 
 // ========== 共享业务逻辑：日志 ==========
@@ -73,16 +79,16 @@ func (a *App) setupLogFile() error {
 		return nil
 	}
 
-	dir, err := os.UserConfigDir()
-	if err != nil {
+	logDir := filepath.Join(a.profile.dir, "logs")
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		return err
 	}
-	logDir := filepath.Join(dir, "ACFun Live Helper", "logs")
-	if err := os.MkdirAll(logDir, 0o755); err != nil {
-		return err
+	name := "app.log"
+	if a.isMini {
+		name = "mini.log"
 	}
-	a.logPath = filepath.Join(logDir, "app.log")
-	f, err := os.OpenFile(a.logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	a.logPath = filepath.Join(logDir, name)
+	f, err := os.OpenFile(a.logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -148,11 +154,11 @@ func (a *App) SetSharedTheme(theme string) error {
 	if theme == "dark" {
 		value = "dark"
 	}
-	return os.WriteFile(sharedThemePath(), []byte(value), 0o644)
+	return os.WriteFile(filepath.Join(a.profile.dir, "theme"), []byte(value), 0o600)
 }
 
 func (a *App) GetSharedTheme() string {
-	data, err := os.ReadFile(sharedThemePath())
+	data, err := os.ReadFile(filepath.Join(a.profile.dir, "theme"))
 	if err != nil {
 		return ""
 	}
@@ -164,11 +170,11 @@ func (a *App) GetSharedTheme() string {
 }
 
 func (a *App) SetSharedFloatState(payload string) error {
-	return os.WriteFile(sharedFloatStatePath(), []byte(payload), 0o600)
+	return os.WriteFile(filepath.Join(a.profile.dir, "float-state.json"), []byte(payload), 0o600)
 }
 
 func (a *App) GetSharedFloatState() string {
-	data, err := os.ReadFile(sharedFloatStatePath())
+	data, err := os.ReadFile(filepath.Join(a.profile.dir, "float-state.json"))
 	if err != nil {
 		return ""
 	}
@@ -176,45 +182,15 @@ func (a *App) GetSharedFloatState() string {
 }
 
 func (a *App) SetSharedState(payload string) error {
-	return os.WriteFile(sharedStatePath(), []byte(payload), 0o600)
+	return os.WriteFile(filepath.Join(a.profile.dir, "state.json"), []byte(payload), 0o600)
 }
 
 func (a *App) GetSharedState() string {
-	data, err := os.ReadFile(sharedStatePath())
+	data, err := os.ReadFile(filepath.Join(a.profile.dir, "state.json"))
 	if err != nil {
 		return ""
 	}
 	return string(data)
-}
-
-func sharedThemePath() string {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return filepath.Join(os.TempDir(), "aclivehelper-theme")
-	}
-	path := filepath.Join(dir, "ACFun Live Helper")
-	_ = os.MkdirAll(path, 0o755)
-	return filepath.Join(path, "theme")
-}
-
-func sharedFloatStatePath() string {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return filepath.Join(os.TempDir(), "aclivehelper-float-state.json")
-	}
-	path := filepath.Join(dir, "ACFun Live Helper")
-	_ = os.MkdirAll(path, 0o755)
-	return filepath.Join(path, "float-state.json")
-}
-
-func sharedStatePath() string {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return filepath.Join(os.TempDir(), "aclivehelper-state.json")
-	}
-	path := filepath.Join(dir, "ACFun Live Helper")
-	_ = os.MkdirAll(path, 0o755)
-	return filepath.Join(path, "state.json")
 }
 
 // ========== 共享业务逻辑：封面图 ==========
@@ -257,14 +233,13 @@ func (a *App) SaveCoverImage(dataURL string) (string, error) {
 
 	ext := imageExtension(strings.TrimPrefix(mimeType, "data:"))
 
-	// 封面文件是临时性的（传给直播 API 用），放到系统临时目录，不污染用户配置空间。
-	coverDir := filepath.Join(os.TempDir(), "aclivehelper-covers")
-	if err := os.MkdirAll(coverDir, 0o755); err != nil {
+	coverDir := filepath.Join(a.profile.dir, "covers")
+	if err := os.MkdirAll(coverDir, 0o700); err != nil {
 		return "", err
 	}
 
 	filePath := filepath.Join(coverDir, fmt.Sprintf("cover-%d%s", time.Now().UnixMilli(), ext))
-	if err := os.WriteFile(filePath, content, 0o644); err != nil {
+	if err := os.WriteFile(filePath, content, 0o600); err != nil {
 		return "", err
 	}
 

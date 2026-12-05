@@ -42,6 +42,12 @@ function wailsApp() {
     : null
 }
 
+export async function getProfileName() {
+  const app = wailsApp()
+  if (app && app.GetProfileName) return app.GetProfileName()
+  return apiGet('/profile')
+}
+
 // 通用状态持久化：后端文件存储（跨浏览器共享）
 export async function loadAppState() {
   const app = wailsApp()
