@@ -224,12 +224,6 @@
   <body>
     <div id="feed"></div>
     <script>
-      const BackendTypes = Object.freeze({
-        HEARTBEAT: 1,
-        SET_TOKEN: 6,
-        GET_DANMU: 100,
-      })
-
       const DanmuTypes = Object.freeze({
         COMMENT: 1000,
         LIKE: 1001,
@@ -247,14 +241,8 @@
       const PLACEHOLDER_DANMU = { nickname: "AC娘", content: "等待主播开播中…" }
 
       const STATUS_AUTO_HIDE_MS = 6000
-      const RECONNECT_DELAY_MS = 30000
-      const HEARTBEAT_INTERVAL_MS = 5000
-
-      const params = new URLSearchParams(window.location.search)
       const feed = document.querySelector("#feed")
       const state = {
-        liverUID: Number(params.get("liverUID") || 0),
-        tokenInfo: decodeBase64Json(params.get("token")),
         style: {
           maxItems: 18,
           fontSize: 18,
@@ -271,51 +259,21 @@
           gap: 10,
           scale: 1,
           convertChinese: "none",
-          ...decodeBase64Json(params.get("style")),
         },
-        requestSeed: 0,
-        pending: new Map(),
-        socket: null,
         placeholderShown: false,
-        heartbeatTimer: null,
-        reconnectTimer: null,
         statusFadeTimer: null,
       }
 
       applyStyle()
       ensureChineseConverter()
-      connect()
-      subscribeStyleEvents()
-
-      function decodeBase64Json(value) {
-        if (!value) {
-          return {}
-        }
-        try {
-          const normalized = value.replace(/-/g, "+").replace(/_/g, "/")
-          const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "=")
-          const binary = atob(padded)
-          const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0))
-          return JSON.parse(new TextDecoder().decode(bytes))
-        } catch {
-          return {}
-        }
-      }
-
-      // 通过同源 SSE 接收主程序推送的样式更新，实现修改字号 / 字体 / 颜色等实时反映到 OBS 浏览器源。
-      // overlay HTML 由主程序的 overlay HTTP server 提供，所以 /events 与本页面同源。
-      function subscribeStyleEvents() {
-        if (typeof EventSource === "undefined") return
-        try {
-          const url = new URL("/events", window.location.href)
-          const source = new EventSource(url.toString())
-          source.addEventListener("style", (event) => {
-            applyStylePatch(event.data)
-          })
-          source.onerror = () => {
-            // 内置自动重连，不需要主动处理。
-          }
-        } catch (_) {}
+      showPlaceholder()
+      const source = new EventSource(new URL("events", window.location.href))
+      source.addEventListener("style", (event) => applyStylePatch(event.data))
+      source.addEventListener("danmu", handleMessage)
+      source.onopen = clearStatus
+      source.onerror = () => {
+        showPlaceholder()
+        showStatus("弹幕源连接已断开，正在重连…", { tone: "warn" })
       }
 
       function applyStylePatch(raw) {
@@ -478,105 +436,6 @@
         return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
       }
 
-      async function connect() {
-        if (!state.liverUID) {
-          showPlaceholder()
-          showStatus("未提供主播 UID，请检查浏览器源 URL 中的 liverUID 参数", { tone: "error" })
-          return
-        }
-
-        closeSocket()
-        clearReconnect()
-
-        showStatus("正在连接内嵌后端…", { tone: "info" })
-        try {
-          const response = await fetch("/backend-port", { cache: "no-store" })
-          const port = Number(await response.text())
-          if (!response.ok || !Number.isInteger(port) || port < 1 || port > 65535) {
-            throw new Error("弹幕源未取得后端端口")
-          }
-          state.socket = new WebSocket(`ws://127.0.0.1:${port}/`)
-        } catch (error) {
-          showPlaceholder()
-          showStatus(error.message || "连接内嵌后端失败", { tone: "error" })
-          scheduleReconnect()
-          return
-        }
-        state.socket.onopen = async () => {
-          try {
-            if (state.tokenInfo && state.tokenInfo.userID) {
-              await request(BackendTypes.SET_TOKEN, state.tokenInfo)
-            }
-            showStatus("已连接 acfunlive-backend，订阅弹幕中…", { tone: "info" })
-            await request(BackendTypes.GET_DANMU, { liverUID: state.liverUID })
-            clearPlaceholder()
-            showStatus(`已连接 · 订阅 UID ${state.liverUID} · 等待弹幕`, { tone: "success", autoHide: true })
-            startHeartbeat()
-          } catch (error) {
-            const message = error && error.message ? error.message : String(error)
-            const isNotLive = /未开播|已关播|380023|129004/.test(message)
-            showStatus(
-              isNotLive ? "已连接 · 主播当前未开播，等待开播中…" : `订阅失败：${message}`,
-              { tone: isNotLive ? "warn" : "error" },
-            )
-            scheduleReconnect()
-            try { state.socket && state.socket.close() } catch (_) {}
-          }
-        }
-        state.socket.onmessage = (event) => handleMessage(event)
-        state.socket.onclose = () => {
-          stopHeartbeat()
-          showPlaceholder()
-          showStatus(`弹幕监听已断开，${Math.round(RECONNECT_DELAY_MS / 1000)}s 后重连`, { tone: "warn" })
-          scheduleReconnect()
-        }
-        state.socket.onerror = () => {
-          showPlaceholder()
-          showStatus("连接 acfunlive-backend 出错，将自动重试", { tone: "error" })
-        }
-      }
-
-      function closeSocket() {
-        if (!state.socket) return
-        state.socket.onopen = null
-        state.socket.onmessage = null
-        state.socket.onclose = null
-        state.socket.onerror = null
-        try { state.socket.close() } catch (_) {}
-        state.socket = null
-      }
-
-      function clearReconnect() {
-        if (state.reconnectTimer) {
-          window.clearTimeout(state.reconnectTimer)
-          state.reconnectTimer = null
-        }
-      }
-
-      function scheduleReconnect() {
-        if (state.reconnectTimer) return
-        state.reconnectTimer = window.setTimeout(() => {
-          state.reconnectTimer = null
-          connect()
-        }, RECONNECT_DELAY_MS)
-      }
-
-      function startHeartbeat() {
-        stopHeartbeat()
-        state.heartbeatTimer = window.setInterval(() => {
-          if (state.socket && state.socket.readyState === WebSocket.OPEN) {
-            state.socket.send(JSON.stringify({ type: BackendTypes.HEARTBEAT }))
-          }
-        }, HEARTBEAT_INTERVAL_MS)
-      }
-
-      function stopHeartbeat() {
-        if (state.heartbeatTimer) {
-          window.clearInterval(state.heartbeatTimer)
-          state.heartbeatTimer = null
-        }
-      }
-
       function showPlaceholder() {
         if (state.placeholderShown) return
         state.placeholderShown = true
@@ -635,35 +494,11 @@
         feed.querySelectorAll(".status").forEach((node) => node.remove())
       }
 
-      function request(type, data) {
-        const requestID = `${Date.now()}-${++state.requestSeed}`
-        return new Promise((resolve, reject) => {
-          const timer = window.setTimeout(() => {
-            state.pending.delete(requestID)
-            reject(new Error(`请求 ${type} 超时`))
-          }, 12000)
-          state.pending.set(requestID, { resolve, reject, timer })
-          state.socket.send(JSON.stringify({ type, requestID, data }))
-        })
-      }
-
       function handleMessage(event) {
         let message
         try {
           message = JSON.parse(event.data)
         } catch {
-          return
-        }
-
-        if (message.requestID && state.pending.has(message.requestID)) {
-          const pending = state.pending.get(message.requestID)
-          window.clearTimeout(pending.timer)
-          state.pending.delete(message.requestID)
-          if (message.result === 1) {
-            pending.resolve(message.data)
-          } else {
-            pending.reject(new Error(message.error || "后端请求失败"))
-          }
           return
         }
 

@@ -29,9 +29,10 @@ var wsUpgrader = websocket.Upgrader{
 
 // Options controls the embedded backend WebSocket server.
 type Options struct {
-	Debug  bool
-	TCP    bool
-	LogAll bool
+	Debug   bool
+	TCP     bool
+	LogAll  bool
+	OnDanmu func(string)
 }
 
 // newAcFunLiveWithRetry wraps acfundanmu.NewAcFunLive with a few quick retries
@@ -62,6 +63,9 @@ type Server struct {
 	port       int
 	mu         sync.Mutex
 	clients    map[*websocket.Conn]struct{}
+	overlayMu  sync.Mutex
+	overlay    *danmuSubscription
+	onDanmu    func(string)
 }
 
 // Start binds the loopback listener before returning the server to the caller.
@@ -83,6 +87,7 @@ func Start(opts Options) (*Server, error) {
 	server := &Server{
 		port:    listener.Addr().(*net.TCPAddr).Port,
 		clients: make(map[*websocket.Conn]struct{}),
+		onDanmu: opts.OnDanmu,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", server.wsHandler)
@@ -185,6 +190,7 @@ func (server *Server) wsHandler(w http.ResponseWriter, r *http.Request) {
 	conn := &wsConn{
 		c:          c,
 		remoteAddr: c.RemoteAddr().String(),
+		server:     server,
 	}
 	_ = c.SetReadDeadline(time.Now().Add(idleTimeout))
 	c.SetPongHandler(func(string) error {

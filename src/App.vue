@@ -1142,7 +1142,7 @@
             <span>浏览器来源 URL</span>
             <div class="inline-input">
               <input :value="danmakuOverlayUrl" readonly />
-              <button class="icon-button" title="复制" @click="copy(danmakuOverlayUrl)"><Clipboard :size="16" /></button>
+               <button class="icon-button" title="复制" :disabled="!danmakuOverlayUrl" @click="copy(danmakuOverlayUrl)"><Clipboard :size="16" /></button>
               <button class="icon-button" title="同步到 OBS" @click="run(() => store.syncObsBrowserSourceUrl({ force: true }), '已同步到 OBS 浏览器源')"><MonitorPlay :size="16" /></button>
             </div>
           </label>
@@ -2338,7 +2338,7 @@ const appShellStyle = computed(() => ({
 const isGifCover = computed(() => isGifFile(store.live.coverFile))
 const coverAspectRatio = computed(() => store.live.coverAspect === "16:9" ? 16 / 9 : 16 / 10)
 const coverAspectStyle = computed(() => ({ aspectRatio: String(coverAspectRatio.value) }))
-const danmakuOverlayUrl = computed(() => makeDanmakuOverlayUrl())
+const danmakuOverlayUrl = computed(() => overlayBaseUrl.value)
 const coverPreviewImageStyle = computed(() => ({
   objectPosition: `${coverCrop.x}% ${coverCrop.y}%`,
   transform: `scale(${coverCrop.zoom})`,
@@ -2715,14 +2715,13 @@ watch(() => store.overlay.convertChinese, () => loadPreviewConverter(), { immedi
 // 把 overlay 样式实时推到 OBS 浏览器源（同源 SSE），避免每次改字号都要复制 URL 重连。
 let overlayBroadcastTimer = 0
 function pushOverlayStyle() {
-  try {
-    broadcastOverlayStyle(JSON.stringify(store.overlay))
-  } catch (_) {}
+  if (isMiniWindowProcess.value || !overlayBaseUrl.value) return
+  broadcastOverlayStyle(JSON.stringify(store.overlay)).catch((error) => showToast(error.message))
 }
 watch(() => store.overlay, () => {
   window.clearTimeout(overlayBroadcastTimer)
   overlayBroadcastTimer = window.setTimeout(pushOverlayStyle, 80)
-}, { deep: true, immediate: true })
+}, { deep: true })
 watch(danmakuOverlayUrl, (url) => {
   store.setObsBrowserSourceUrl(url)
 }, { immediate: true })
@@ -3063,6 +3062,7 @@ onMounted(async () => {
   await initializeNativeRuntime()
   if (!isMiniWindowProcess.value) {
     await store.loadFromBackend()
+    pushOverlayStyle()
     store.restoreObsConnection().catch(() => {})
     await store.restoreSession()
     refreshTimer = window.setInterval(() => {
@@ -3166,7 +3166,7 @@ async function initializeNativeRuntime() {
   if (overlayUrlResult.status === "fulfilled") {
     overlayBaseUrl.value = overlayUrlResult.value || ""
   } else {
-    store.log(`Overlay URL 初始化失败: ${overlayUrlResult.reason?.message || overlayUrlResult.reason}`)
+    showToast(`弹幕源不可用：${overlayUrlResult.reason?.message || overlayUrlResult.reason}`)
   }
 
   if (logPathResult.status === "fulfilled") {
@@ -3557,26 +3557,6 @@ async function openLogs() {
   } catch (error) {
     store.log(`打开日志文件夹失败: ${error.message || error}`)
   }
-}
-
-function makeDanmakuOverlayUrl() {
-  const base = new URL(overlayBaseUrl.value || "danmaku-overlay.html", window.location.href)
-  const params = new URLSearchParams()
-  params.set("liverUID", store.userId || "")
-  params.set("token", encodeBase64Url(store.tokenInfo || {}))
-  params.set("style", encodeBase64Url(store.overlay))
-  base.search = params.toString()
-  return base.href
-}
-
-function encodeBase64Url(value) {
-  const text = JSON.stringify(value || {})
-  const bytes = new TextEncoder().encode(text)
-  let binary = ""
-  bytes.forEach((byte) => {
-    binary += String.fromCharCode(byte)
-  })
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "")
 }
 
 function formatTime(value) {
