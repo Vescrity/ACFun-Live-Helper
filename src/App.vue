@@ -249,7 +249,7 @@
           <button v-if="!isMiniWindowProcess" class="icon-button" title="保存配置" @click="saveConfig">
             <Save :size="17" />
           </button>
-          <button v-if="store.isLoggedIn" class="icon-button danger" title="登出" @click="store.logout">
+          <button v-if="store.isLoggedIn" class="icon-button danger" title="登出" @click="run(() => store.logout(), '已登出')">
             <LogOut :size="17" />
           </button>
         </div>
@@ -309,7 +309,7 @@
                 </div>
 
                 <div class="button-row">
-                  <button class="command danger" @click="store.logout">
+                  <button class="command danger" @click="run(() => store.logout(), '已登出')">
                     <LogOut :size="16" /><span>登出账号</span>
                   </button>
                 </div>
@@ -352,7 +352,7 @@
                   <button class="command" :disabled="qrLoginRunning" @click="startQrLogin">
                     <QrCode :size="16" /><span>{{ qrLoginRunning ? "等待扫码" : "扫码登录" }}</span>
                   </button>
-                  <button v-if="store.tokenInfo" class="command" @click="run(() => store.restoreSession(), '会话已恢复')">
+                  <button class="command" @click="run(() => store.restoreSession(), (active) => active ? '会话已恢复' : '主实例尚未登录')">
                     <RotateCcw :size="16" /><span>恢复会话</span>
                   </button>
                 </div>
@@ -1729,7 +1729,7 @@ import SearchableSelect from "@/components/SearchableSelect.vue"
 import { previewPool, aIslandEmotes } from "@/assets/previewData.js"
 import {
   copyText,
-  getBackendPort,
+  getBackendURL,
   getLogPath,
   getOverlayBaseUrl,
   broadcastOverlayStyle,
@@ -1791,7 +1791,6 @@ const floatScale = ref(
 const isAlwaysOnTop = ref(true)
 const isMiniWindowProcess = ref(false)
 const isDraggingWindow = ref(false)
-const floatDanmuStarted = ref(false)
 
 watch(floatOpacity, (value) => {
   const opacity = Number.isFinite(Number(value)) ? Math.min(100, Math.max(0, Number(value))) : 72
@@ -2040,7 +2039,6 @@ async function sendFloatComment() {
   if (!comment) return
   await syncFloatRuntimeState()
   await run(async () => {
-    await store.ensureBackendToken()
     await store.sendComment(comment)
     floatCommentText.value = ""
   }, "弹幕已发送")
@@ -2048,7 +2046,6 @@ async function sendFloatComment() {
 
 function buildFloatRuntimeState() {
   return {
-    tokenInfo: store.tokenInfo,
     userId: store.userId,
     userName: store.userName,
     userProfile: store.userProfile,
@@ -2065,22 +2062,11 @@ function applyFloatRuntimeState(state) {
   if (!state || typeof state !== "object") {
     return
   }
-  if (state.tokenInfo) {
-    store.tokenInfo = state.tokenInfo
-  }
-  if (state.userId) {
-    store.userId = String(state.userId)
-  }
-  if (state.userName) {
-    store.userName = state.userName
-  }
-  if (state.userProfile && typeof state.userProfile === "object") {
-    store.userProfile = state.userProfile
-  }
-  if (state.liveId) {
-    store.room.liveId = state.liveId
-    store.live.liveId = state.liveId
-  }
+  store.userId = String(state.userId || "")
+  store.userName = state.userName || ""
+  store.userProfile = state.userProfile || {}
+  store.room.liveId = state.liveId || ""
+  store.live.liveId = state.liveId || ""
   store.room.isLive = Boolean(state.roomIsLive || state.liveIsLive || state.liveId)
   store.live.isLive = Boolean(state.liveIsLive || state.roomIsLive || state.liveId)
   if (Number.isFinite(Number(state.onlineCount))) {
@@ -2111,20 +2097,7 @@ async function syncFloatRuntimeState() {
       return
     }
     applyFloatRuntimeState(JSON.parse(payload))
-    await ensureFloatDanmuStarted()
   } catch {
-  }
-}
-
-async function ensureFloatDanmuStarted() {
-  if (!isMiniWindowProcess.value || floatDanmuStarted.value || !store.userId || !store.tokenInfo) {
-    return
-  }
-  try {
-    await store.ensureBackendToken()
-    floatDanmuStarted.value = await store.startDanmu()
-  } catch (error) {
-    console.error("悬浮窗弹幕监听启动失败:", error)
   }
 }
 
@@ -3064,7 +3037,7 @@ onMounted(async () => {
     await store.loadFromBackend()
     pushOverlayStyle()
     store.restoreObsConnection().catch(() => {})
-    await store.restoreSession()
+    await store.restoreSession().catch((error) => showToast(`恢复会话失败：${error.message}`))
     refreshTimer = window.setInterval(() => {
       if (store.isLoggedIn) {
         store.loadRoom()
@@ -3131,8 +3104,8 @@ onUnmounted(() => {
 })
 
 async function initializeNativeRuntime() {
-  const [backendPortResult, overlayUrlResult, logPathResult] = await Promise.allSettled([
-    getBackendPort(),
+  const [backendUrlResult, overlayUrlResult, logPathResult] = await Promise.allSettled([
+    getBackendURL(),
     getOverlayBaseUrl(),
     getLogPath(),
   ])
@@ -3159,8 +3132,8 @@ async function initializeNativeRuntime() {
     }
   }).catch(() => {})
 
-  if (backendPortResult.status === "fulfilled" && Number(backendPortResult.value)) {
-    store.backendUrl = `ws://127.0.0.1:${Number(backendPortResult.value)}/`
+  if (backendUrlResult.status === "fulfilled" && backendUrlResult.value) {
+    store.backendUrl = backendUrlResult.value
   }
 
   if (overlayUrlResult.status === "fulfilled") {

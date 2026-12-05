@@ -32,7 +32,7 @@ type App struct {
 	ctx           context.Context
 	cancel        context.CancelFunc
 	backendServer *backend.Server
-	backendPort   int
+	backendURL    string
 	overlayServer *http.Server
 	overlayURL    string
 	overlayError  error
@@ -156,11 +156,14 @@ func (a *App) OpenLogFolder() error {
 }
 
 func (a *App) SetSharedFloatState(payload string) error {
-	return os.WriteFile(filepath.Join(a.profile.dir, "float-state.json"), []byte(payload), 0o600)
+	if a.isMini {
+		return errors.New("悬浮窗不能更新主窗口状态")
+	}
+	return replaceProfileFile(filepath.Join(a.profile.dir, "float-display.json"), []byte(payload))
 }
 
 func (a *App) GetSharedFloatState() string {
-	data, err := os.ReadFile(filepath.Join(a.profile.dir, "float-state.json"))
+	data, err := os.ReadFile(filepath.Join(a.profile.dir, "float-display.json"))
 	if err != nil {
 		return ""
 	}
@@ -220,24 +223,39 @@ func (a *App) SaveCoverImage(dataURL string) (string, error) {
 	return filePath, nil
 }
 
-// GetBackendPort returns the loopback port that the embedded acfunlive-backend
-// WebSocket server listens on. Useful for the frontend store on first launch.
-func (a *App) GetBackendPort() int {
-	return a.backendPort
+func (a *App) GetBackendURL() string {
+	return a.backendURL
 }
 
 func (a *App) startBackend() error {
+	credentialPath := filepath.Join(a.profile.dir, "acfun-session.json")
 	server, err := backend.Start(backend.Options{
 		Debug:   true,
 		TCP:     envBool("ACLIVE_BACKEND_TCP"),
 		LogAll:  envBool("ACLIVE_BACKEND_LOGALL"),
 		OnDanmu: func(message string) { a.publishOverlayEvent(overlayEvent{kind: "danmu", payload: message}) },
+		LoadCredential: func() ([]byte, error) {
+			data, err := os.ReadFile(credentialPath)
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, nil
+			}
+			return data, err
+		},
+		SaveCredential: func(data []byte) error {
+			if len(data) != 0 {
+				return replaceProfileFile(credentialPath, data)
+			}
+			if err := os.Remove(credentialPath); !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			return nil
+		},
 	})
 	if err != nil {
 		return err
 	}
 	a.backendServer = server
-	a.backendPort = server.Port()
+	a.backendURL = server.URL()
 	return nil
 }
 

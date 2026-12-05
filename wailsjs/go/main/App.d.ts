@@ -5,7 +5,7 @@ export function AppendLog(arg1:string):Promise<void>;
 
 export function CopyText(arg1:string):Promise<void>;
 
-export function GetBackendPort():Promise<number>;
+export function GetBackendURL():Promise<string>;
 
 export function GetLogPath():Promise<string>;
 

@@ -30,6 +30,7 @@ func (a *App) readProfileState() (profileState, error) {
 	if state == nil {
 		return nil, errors.New("配置文件应为 JSON 对象")
 	}
+	delete(state, `["account"]`)
 	return state, nil
 }
 
@@ -59,6 +60,9 @@ func (a *App) PatchSharedState(payload string) error {
 		var path []string
 		if err := json.Unmarshal([]byte(key), &path); err != nil || len(path) < 1 || len(path) > 3 {
 			return errors.New("配置字段格式错误")
+		}
+		if path[0] == "account" {
+			return errors.New("账号会话由后端保存")
 		}
 		for _, part := range path {
 			if part == "" || part == "__proto__" || part == "constructor" || part == "prototype" {

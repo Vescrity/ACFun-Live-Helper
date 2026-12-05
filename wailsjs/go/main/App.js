@@ -10,8 +10,8 @@ export function CopyText(arg1) {
   return window['go']['main']['App']['CopyText'](arg1);
 }
 
-export function GetBackendPort() {
-  return window['go']['main']['App']['GetBackendPort']();
+export function GetBackendURL() {
+  return window['go']['main']['App']['GetBackendURL']();
 }
 
 export function GetLogPath() {

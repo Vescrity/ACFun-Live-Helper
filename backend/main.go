@@ -2,6 +2,9 @@ package backend
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -29,10 +32,12 @@ var wsUpgrader = websocket.Upgrader{
 
 // Options controls the embedded backend WebSocket server.
 type Options struct {
-	Debug   bool
-	TCP     bool
-	LogAll  bool
-	OnDanmu func(string)
+	Debug          bool
+	TCP            bool
+	LogAll         bool
+	OnDanmu        func(string)
+	LoadCredential func() ([]byte, error)
+	SaveCredential func([]byte) error
 }
 
 // newAcFunLiveWithRetry wraps acfundanmu.NewAcFunLive with a few quick retries
@@ -59,17 +64,28 @@ func newAcFunLiveWithRetry(opts ...acfundanmu.Option) (*acfundanmu.AcFunLive, er
 }
 
 type Server struct {
-	httpServer *http.Server
-	port       int
-	mu         sync.Mutex
-	clients    map[*websocket.Conn]struct{}
-	overlayMu  sync.Mutex
-	overlay    *danmuSubscription
-	onDanmu    func(string)
+	httpServer      *http.Server
+	port            int
+	mu              sync.Mutex
+	clients         map[*websocket.Conn]struct{}
+	overlayMu       sync.Mutex
+	overlay         *danmuSubscription
+	onDanmu         func(string)
+	accessKey       string
+	miniKey         string
+	sessionMu       sync.Mutex
+	session         *session
+	sessionRevision uint64
+	loadCredential  func() ([]byte, error)
+	saveCredential  func([]byte) error
 }
 
 // Start binds the loopback listener before returning the server to the caller.
 func Start(opts Options) (*Server, error) {
+	var key [64]byte
+	if _, err := rand.Read(key[:]); err != nil {
+		return nil, err
+	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
@@ -85,9 +101,13 @@ func Start(opts Options) (*Server, error) {
 	server_ch = messenger.New(1024, false)
 
 	server := &Server{
-		port:    listener.Addr().(*net.TCPAddr).Port,
-		clients: make(map[*websocket.Conn]struct{}),
-		onDanmu: opts.OnDanmu,
+		port:           listener.Addr().(*net.TCPAddr).Port,
+		clients:        make(map[*websocket.Conn]struct{}),
+		onDanmu:        opts.OnDanmu,
+		accessKey:      hex.EncodeToString(key[:32]),
+		miniKey:        hex.EncodeToString(key[32:]),
+		loadCredential: opts.LoadCredential,
+		saveCredential: opts.SaveCredential,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", server.wsHandler)
@@ -105,8 +125,12 @@ func Start(opts Options) (*Server, error) {
 	return server, nil
 }
 
-func (server *Server) Port() int {
-	return server.port
+func (server *Server) URL() string {
+	return fmt.Sprintf("ws://127.0.0.1:%d/%s", server.port, server.accessKey)
+}
+
+func (server *Server) MiniURL() string {
+	return fmt.Sprintf("ws://127.0.0.1:%d/%s", server.port, server.miniKey)
 }
 
 func (server *Server) Close() error {
@@ -168,6 +192,11 @@ func (conn *wsConn) send(msg string) error {
 
 // 处理 WebSocket 连接
 func (server *Server) wsHandler(w http.ResponseWriter, r *http.Request) {
+	mini := subtle.ConstantTimeCompare([]byte(r.URL.Path), []byte("/"+server.miniKey)) == 1
+	if !mini && subtle.ConstantTimeCompare([]byte(r.URL.Path), []byte("/"+server.accessKey)) != 1 {
+		http.NotFound(w, r)
+		return
+	}
 	c, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		log.Printf("WebSocket upgrade failed: %v", err)
@@ -214,9 +243,6 @@ func (server *Server) wsHandler(w http.ResponseWriter, r *http.Request) {
 	var clientID string
 	// map(int64, *acLive)
 	acMap := new(sync.Map)
-	var mu sync.RWMutex
-	var ac *acLive
-	var data []byte
 
 	go func() {
 		for {
@@ -257,52 +283,42 @@ func (server *Server) wsHandler(w http.ResponseWriter, r *http.Request) {
 		p := pool.Get()
 		v, err := p.ParseBytes(msg)
 		if err != nil {
-			conn.debug("Parsing json error: %v, request data: %s", err, string(msg))
-			go conn.send(fmt.Sprintf(respErrJSON, 0, "", jsonParseErr, quote(fmt.Sprintf("error: %v, request data: %s", err, string(msg)))))
+			conn.debug("Invalid JSON in WebSocket request")
+			go conn.send(fmt.Sprintf(respErrJSON, 0, "", jsonParseErr, quote("Invalid JSON")))
 			pool.Put(p)
 			continue
 		}
 
 		reqType := v.GetInt("type")
 		reqID := string(v.GetStringBytes("requestID"))
-		if reqType != loginType && reqType != setTokenType {
-			conn.debugAll("Recieve message: %s", string(msg))
+		if reqType != loginType {
+			conn.debugAll("Receive message type %d", reqType)
 		}
-		mu.RLock()
-		if ac == nil && reqType != heartbeatType && reqType != loginType && reqType != setClientIDType && reqType != requestForwardDataType && reqType != setTokenType && reqType != QRCodeLoginType {
-			go conn.send(fmt.Sprintf(respErrJSON, reqType, quote(reqID), needLogin, quote("Need login or token")))
+		if mini && reqType != heartbeatType && reqType != sendCommentType {
+			_ = conn.send(fmt.Sprintf(respErrJSON, reqType, quote(reqID), invalidReqType, quote("悬浮窗仅支持发送弹幕")))
 			pool.Put(p)
-			mu.RUnlock()
 			continue
 		}
-		mu.RUnlock()
 
 		switch reqType {
 		case heartbeatType:
 			go conn.send(heartbeatJSON)
 			pool.Put(p)
-		case loginType:
+		case loginType, QRCodeLoginType:
 			account := string(v.GetStringBytes("data", "account"))
 			password := string(v.GetStringBytes("data", "password"))
+			server.sessionMu.Lock()
+			server.sessionRevision++
+			revision := server.sessionRevision
+			server.sessionMu.Unlock()
 			go func() {
-				resp := conn.login(acMap, account, password, reqID)
-				if aci, ok := acMap.Load(0); ok {
-					mu.Lock()
-					ac = aci.(*acLive)
-					mu.Unlock()
+				var response string
+				if reqType == loginType {
+					response = conn.login(ctx, revision, account, password, reqID)
+				} else {
+					response = conn.loginWithQRCode(ctx, revision, reqID)
 				}
-				_ = conn.send(resp)
-			}()
-			pool.Put(p)
-		case QRCodeLoginType:
-			go func() {
-				resp := conn.loginWithQRCode(acMap, reqID)
-				if aci, ok := acMap.Load(0); ok {
-					mu.Lock()
-					ac = aci.(*acLive)
-					mu.Unlock()
-				}
-				_ = conn.send(resp)
+				_ = conn.send(response)
 			}()
 			pool.Put(p)
 		case setClientIDType:
@@ -320,93 +336,11 @@ func (server *Server) wsHandler(w http.ResponseWriter, r *http.Request) {
 				_ = conn.send(fmt.Sprintf(respNoDataJSON, requestForwardDataType, quote(reqID)))
 			}()
 			pool.Put(p)
-		case setTokenType:
-			conn.debug("Client sets token")
-			data = v.Get("data").MarshalTo(data[:0])
-			token := new(acfundanmu.TokenInfo)
-			if err := json.Unmarshal(data, token); err != nil {
-				go conn.send(fmt.Sprintf(respErrJSON, reqType, quote(reqID), invalidReqData, quote(fmt.Sprintf("Failed to unmarshal data to TokenInfo: %v", err))))
-				pool.Put(p)
-				continue
-			}
-			newAC, err := newAcFunLiveWithRetry(acfundanmu.SetTokenInfo(token), acfundanmu.SetDanmuClient(danmuClient()))
-			if err != nil {
-				go conn.send(fmt.Sprintf(respErrJSON, reqType, quote(reqID), reqHandleErr, quote(fmt.Sprintf("Failed to set TokenInfo: %v", err))))
-				pool.Put(p)
-				continue
-			}
-			mu.Lock()
-			ac = &acLive{
-				conn: conn,
-				ac:   newAC,
-			}
-			acMap.Store(0, ac)
-			mu.Unlock()
-			go conn.send(fmt.Sprintf(respNoDataJSON, reqType, quote(reqID)))
-			pool.Put(p)
-		case getDanmuType:
-			uid := v.GetInt64("data", "liverUID")
-			if uid <= 0 {
-				conn.debug("getDanmu: liverUID not exist or less than 1")
-				go conn.send(fmt.Sprintf(respErrJSON, getDanmuType, quote(reqID), invalidReqData, quote("liverUID not exist or less than 1")))
-			} else {
-				conn.getDanmu(ctx, cancel, acMap, uid, reqID)
-			}
-			pool.Put(p)
-		case stopDanmuType:
-			uid := v.GetInt64("data", "liverUID")
-			if uid <= 0 {
-				conn.debug("stopDanmu: liverUID not exist or less than 1")
-				go conn.send(fmt.Sprintf(respErrJSON, stopDanmuType, quote(reqID), invalidReqData, quote("liverUID not exist or less than 1")))
-			} else {
-				go conn.send(stopDanmu(acMap, uid, reqID))
-			}
-			pool.Put(p)
-		case getLiveCutInfoType:
-			go func() {
-				mu.Lock()
-				resp := ac.getLiveCutInfo(v, reqID)
-				mu.Unlock()
-				_ = conn.send(resp)
-				conn.debug("Return the live cut info's response to the client")
-				pool.Put(p)
-			}()
-		case sendCommentType:
-			go func() {
-				mu.Lock()
-				commentAC := ac
-				uid := v.GetInt64("data", "liverUID")
-				if uid > 0 {
-					if entry, ok := acMap.Load(uid); ok {
-						subscription := entry.(*danmuSubscription)
-						select {
-						case <-subscription.ready:
-							if subscription.client != nil && subscription.ctx.Err() == nil {
-								commentAC = subscription.client
-							}
-						default:
-						}
-					}
-				}
-				resp := commentAC.sendComment(v, reqID)
-				mu.Unlock()
-				_ = conn.send(resp)
-				pool.Put(p)
-			}()
 		default:
-			if f, ok := cmdDispatch[reqType]; ok {
-				go func() {
-					mu.Lock()
-					resp := f(ac, v, reqID)
-					mu.Unlock()
-					_ = conn.send(resp)
-					pool.Put(p)
-				}()
-			} else {
-				conn.debug("Error: unknown request type: %d", reqType)
-				go conn.send(fmt.Sprintf(respErrJSON, reqType, quote(reqID), invalidReqType, quote("Unknown request type")))
-				pool.Put(p)
-			}
+			go func() {
+				defer pool.Put(p)
+				conn.handleSessionCommand(ctx, cancel, acMap, reqType, reqID, v)
+			}()
 		}
 	}
 }

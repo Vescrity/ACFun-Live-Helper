@@ -67,16 +67,10 @@ async function testRequestResponse() {
     type: BackendTypes.LOGIN,
     requestID: socket.sent[0].requestID,
     result: 1,
-    data: {
-      tokenInfo: {
-        userID: 123,
-        serviceToken: "token",
-      },
-    },
+    data: { userID: "123" },
   })
 
-  const tokenInfo = await loginPromise
-  assert.strictEqual(tokenInfo.userID, 123)
+  assert.deepStrictEqual(await loginPromise, { userID: "123" })
   client.close()
 }
 

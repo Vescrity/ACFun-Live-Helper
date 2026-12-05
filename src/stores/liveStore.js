@@ -144,22 +144,6 @@ function isAuthExpiredError(error) {
   return /(?:^|\D)100(?:04|25|26|27|28)(?:\D|$)|token过期|INVALID_TOKEN|TOKEN_EXPIRED|PASSWORD_CHANGED|LOGIN_ON_OTHER_DEVICE|登录.*(?:过期|失效|无效)|(?:请|需要).*登录|用户未登录|未登录/i.test(text)
 }
 
-function isBackendNeedsLoginError(error) {
-  return /Need login(?: or token)?|需要登录|未登录/i.test(errorSignalText(error))
-}
-
-function canRetryWithSavedToken(type) {
-  return ![
-    BackendTypes.HEARTBEAT,
-    BackendTypes.LOGIN,
-    BackendTypes.SET_TOKEN,
-    BackendTypes.QR_CODE_LOGIN,
-    BackendTypes.QR_CODE_SCANNED,
-    BackendTypes.QR_CODE_LOGIN_CANCEL,
-    BackendTypes.QR_CODE_LOGIN_SUCCESS,
-  ].includes(type)
-}
-
 function normalizeUserProfile(info = {}, fallbackId = "") {
   return {
     userId: String(info.userID || info.userId || fallbackId || ""),
@@ -472,7 +456,6 @@ function defaultState() {
     backendUrl: "",
     connected: false,
     lastError: "",
-    tokenInfo: saved.tokenInfo || null,
     userName: saved.userName || "",
     userId: saved.userId || "",
     userProfile: normalizeUserProfile(savedProfile, saved.userId || ""),
@@ -604,7 +587,7 @@ function defaultState() {
 export const useLiveStore = defineStore("live", {
   state: defaultState,
   getters: {
-    isLoggedIn: (state) => Boolean(state.tokenInfo && state.userId),
+    isLoggedIn: (state) => Boolean(state.userId),
     currentSubCategories: (state) => state.live.subCategories.filter((item) => item.categoryID === state.live.categoryId),
     liveDurationSeconds: (state) => {
       const _ = state.room.ticker
@@ -659,7 +642,6 @@ export const useLiveStore = defineStore("live", {
       this.liveDailyStatsByUser = liveDailyStatsByUser
       this.liveTimerByUser = liveTimerByUser
       return encodeProfileState({
-        account: { tokenInfo: this.tokenInfo, userName: this.userName, userId: this.userId, userProfile: this.userProfile },
         blockList: this.room.blockList,
         liveTitle: this.live.title,
         coverFile: this.live.coverFile,
@@ -729,13 +711,6 @@ export const useLiveStore = defineStore("live", {
     async loadFromBackend() {
       try {
         const backendState = decodeProfileState(await loadAppState())
-        const account = backendState.account
-        if (account) {
-          this.tokenInfo = account.tokenInfo || null
-          this.userName = account.userName || ""
-          this.userId = account.userId || ""
-          this.userProfile = normalizeUserProfile(account.userProfile, this.userId)
-        }
         if (backendState.blockList !== undefined) this.room.blockList = backendState.blockList
         if (backendState.liveTitle !== undefined) this.live.title = backendState.liveTitle
         if (backendState.coverFile !== undefined) this.live.coverFile = backendState.coverFile
@@ -1017,87 +992,46 @@ export const useLiveStore = defineStore("live", {
         throw new Error("账号已切换，请重试该操作")
       }
       try {
-        return await acfunBackend.request(type, data, options)
+        return await acfunBackend.request(type, data, { ...options, userID: userId })
       } catch (error) {
-        if (this.userId !== userId) {
-          throw error
-        }
-        if (isAuthExpiredError(error)) {
-          this.handleAuthExpired("登录状态")
+        if (this.userId === userId && /账号已变化/.test(formatError(error))) {
+          this.clearAccountSession()
+        } else if (this.userId === userId && userId && isAuthExpiredError(error)) {
+          await this.handleAuthExpired(userId)
           throw new Error(AUTH_EXPIRED_MESSAGE)
-        }
-        if (this.tokenInfo && canRetryWithSavedToken(type) && isBackendNeedsLoginError(error)) {
-          try {
-            await this.ensureBackendToken()
-            if (this.userId !== userId) {
-              throw error
-            }
-            return await acfunBackend.request(type, data, options)
-          } catch (retryError) {
-            if (this.userId === userId && isAuthExpiredError(retryError)) {
-              this.handleAuthExpired("登录状态")
-              throw new Error(AUTH_EXPIRED_MESSAGE)
-            }
-            throw retryError
-          }
         }
         throw error
       }
     },
-    async ensureBackendToken() {
-      if (!this.tokenInfo) {
-        return
-      }
-      await this.connect()
-      try {
-        await acfunBackend.setToken(this.tokenInfo)
-      } catch (error) {
-        if (isAuthExpiredError(error)) {
-          this.handleAuthExpired("恢复登录")
-          throw new Error(AUTH_EXPIRED_MESSAGE)
-        }
-        throw error
-      }
+    applyAccount(userId) {
+      const nextUserId = String(userId || "")
+      if (nextUserId === this.userId) return
+      this.clearAccountSession()
+      this.userId = nextUserId
+      this.loadHistoryForCurrentUser()
+      this.summary = normalizeLiveSummary(this.liveSummaryByUser[nextUserId])
     },
     async restoreSession() {
-      if (!this.tokenInfo) {
-        return
-      }
-      try {
-        await this.ensureBackendToken()
-        const nextUserId = String(this.tokenInfo.userID || this.userId)
-        if (nextUserId !== String(this.userId || "")) {
-          this.finishLiveTimer(Date.now(), !(this.live.isLive || this.room.isLive))
-          this.saveHistoryForCurrentUser()
-        }
-        this.userId = nextUserId
-        this.loadHistoryForCurrentUser()
-        this.persist()
-        await this.refreshUser()
-        await this.loadStartupLiveData()
-        await this.startDanmu()
-      } catch (error) {
-        if (isAuthExpiredError(error)) {
-          this.lastError = AUTH_EXPIRED_MESSAGE
-          return
-        }
-        this.lastError = formatError(error)
-        this.log(`恢复登录失败：${this.lastError}`)
-      }
+      await this.connect()
+      const { userID } = await acfunBackend.request(BackendTypes.GET_SESSION)
+      this.applyAccount(userID)
+      if (!this.userId) return false
+      await this.refreshUser()
+      await this.loadStartupLiveData()
+      await this.startDanmu()
+      return true
     },
     async login(account, password) {
       await this.connect()
-      const tokenInfo = await acfunBackend.login(account, password)
-      this.finishLiveTimer(Date.now(), !(this.live.isLive || this.room.isLive))
-      this.saveHistoryForCurrentUser()
-      this.tokenInfo = tokenInfo
-      this.userId = String(tokenInfo.userID || "")
+      const { userID } = await acfunBackend.login(account, password)
+      await this.finishLogin(userID)
+    },
+    async finishLogin(userId) {
+      this.applyAccount(userId)
       await this.refreshUser()
-      this.loadHistoryForCurrentUser()
-      this.persist()
       this.log(`登录成功：${this.userName || this.userId}`)
       await this.loadStartupLiveData()
-      await this.startDanmu()
+      await this.startDanmu({ restart: true })
     },
     async loginWithQRCode() {
       await this.connect()
@@ -1107,7 +1041,7 @@ export const useLiveStore = defineStore("live", {
         expireTime: 0,
       }
       try {
-        const tokenInfo = await acfunBackend.loginWithQRCode((event) => {
+        const { userID } = await acfunBackend.loginWithQRCode((event) => {
           if (event.status === "qrcode") {
             this.qrLogin = {
               status: "qrcode",
@@ -1118,17 +1052,8 @@ export const useLiveStore = defineStore("live", {
             this.qrLogin.status = "scanned"
           }
         })
-        this.finishLiveTimer(Date.now(), !(this.live.isLive || this.room.isLive))
-        this.saveHistoryForCurrentUser()
-        this.tokenInfo = tokenInfo
-        this.userId = String(tokenInfo.userID || "")
         this.qrLogin.status = "success"
-        await this.refreshUser()
-        this.loadHistoryForCurrentUser()
-        this.persist()
-        this.log(`二维码登录成功：${this.userName || this.userId}`)
-        await this.loadStartupLiveData()
-        await this.startDanmu()
+        await this.finishLogin(userID)
       } catch (error) {
         this.qrLogin.status = "error"
         this.lastError = formatError(error)
@@ -1136,10 +1061,12 @@ export const useLiveStore = defineStore("live", {
         throw error
       }
     },
-    clearAccountSession({ closeBackend = true } = {}) {
+    clearAccountSession() {
       this.stopLiveTimelineSampler()
+      if (this.userId && this.liveTimerByUser[this.userId]?.startedAt && this.summary.liveId) {
+        this.liveSummaryByUser = { ...this.liveSummaryByUser, [this.userId]: normalizeLiveSummary(this.summary) }
+      }
       this.saveHistoryForCurrentUser()
-      this.tokenInfo = null
       this.userName = ""
       this.userId = ""
       this.userProfile = normalizeUserProfile()
@@ -1170,26 +1097,26 @@ export const useLiveStore = defineStore("live", {
       this.live.streamKey = ""
       this.live.transcodes = []
       this.live.liveCutInfo = { status: false, url: "", redirectURL: "" }
-      if (closeBackend) {
-        acfunBackend.close()
-      }
       ttsService.stop()
       this.persist()
     },
-    logout() {
-      this.finishLiveTimer(Date.now(), !(this.live.isLive || this.room.isLive))
-      this.clearAccountSession()
+    async logout() {
+      const userId = this.userId
+      if (!userId) return
+      await this.connect()
+      await acfunBackend.request(BackendTypes.LOGOUT, undefined, { userID: userId })
+      if (this.userId === userId) this.clearAccountSession()
     },
-    handleAuthExpired(context = "登录状态") {
-      const hadSession = Boolean(this.tokenInfo || this.userId)
-      if (!hadSession) {
-        this.lastError = AUTH_EXPIRED_MESSAGE
+    async handleAuthExpired(userId) {
+      try {
+        await acfunBackend.request(BackendTypes.LOGOUT, undefined, { userID: userId })
+      } catch (error) {
+        this.log(`清理失效会话失败：${formatError(error)}`)
         return
       }
-      this.finishLiveTimer(Date.now(), true)
-      this.clearAccountSession()
+      if (this.userId === userId) this.clearAccountSession()
       this.lastError = AUTH_EXPIRED_MESSAGE
-      this.log(`${context}：${AUTH_EXPIRED_MESSAGE}`)
+      this.log(AUTH_EXPIRED_MESSAGE)
     },
     async refreshUser() {
       if (!this.userId) {
@@ -1280,11 +1207,9 @@ export const useLiveStore = defineStore("live", {
       }
     },
     handleDanmuMessage(message) {
+      const userId = this.userId
+      if (!userId || String(message.liverUID) !== String(userId)) return
       if (message.type === BackendDanmuTypes.DANMU_STOP || message.type === BackendDanmuTypes.DANMU_STOP_ERROR) {
-        const userId = this.userId
-        if (!userId || Number(message.liverUID) !== Number(userId)) {
-          return
-        }
         if (message.type === BackendDanmuTypes.DANMU_STOP_ERROR) {
           this.log(`弹幕连接断开：${message.data?.error || "未知错误"}`)
         }
@@ -1527,7 +1452,6 @@ export const useLiveStore = defineStore("live", {
       gs.error = ""
       gs.progress = "准备中…"
       try {
-        await this.ensureBackendToken()
         const range = giftStatsRange(gs)
         const fetchAll = async (kind, onPage) => {
           let pcursor = "0"

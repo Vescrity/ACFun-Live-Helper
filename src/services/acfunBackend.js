@@ -4,11 +4,12 @@ export const BackendTypes = Object.freeze({
   SET_CLIENT_ID: 3,
   REQUEST_FORWARD_DATA: 4,
   FORWARD_DATA: 5,
-  SET_TOKEN: 6,
   QR_CODE_LOGIN: 7,
   QR_CODE_SCANNED: 8,
   QR_CODE_LOGIN_CANCEL: 9,
   QR_CODE_LOGIN_SUCCESS: 10,
+  GET_SESSION: 11,
+  LOGOUT: 12,
 
   GET_DANMU: 100,
   STOP_DANMU: 101,
@@ -233,6 +234,7 @@ export class AcfunBackendClient {
     await this.connect()
     const requestID = options.requestID || `${Date.now()}-${++requestSeed}`
     const payload = { type, requestID }
+    if (options.userID) payload.userID = String(options.userID)
     if (data !== undefined) {
       payload.data = data
     }
@@ -262,8 +264,7 @@ export class AcfunBackendClient {
   }
 
   async login(account, password) {
-    const response = await this.request(BackendTypes.LOGIN, { account, password })
-    return response && response.tokenInfo ? response.tokenInfo : null
+    return this.request(BackendTypes.LOGIN, { account, password })
   }
 
   async loginWithQRCode(onStatus = () => {}, options = {}) {
@@ -313,12 +314,11 @@ export class AcfunBackendClient {
         }
 
         if (message.type === BackendTypes.QR_CODE_LOGIN_SUCCESS) {
-          const tokenInfo = message.data && message.data.tokenInfo ? message.data.tokenInfo : null
-          if (!tokenInfo) {
-            finish(reject, new Error("二维码登录成功响应缺少 tokenInfo"))
+          if (!message.data?.userID) {
+            finish(reject, new Error("二维码登录成功响应缺少账号 UID"))
             return
           }
-          finish(resolve, tokenInfo)
+          finish(resolve, message.data)
         }
       }
 
@@ -329,11 +329,6 @@ export class AcfunBackendClient {
         finish(reject, error)
       }
     })
-  }
-
-  async setToken(tokenInfo) {
-    await this.request(BackendTypes.SET_TOKEN, tokenInfo)
-    return tokenInfo
   }
 
   handleMessage(event) {
