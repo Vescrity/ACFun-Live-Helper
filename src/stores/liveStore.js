@@ -508,6 +508,7 @@ function defaultState() {
     live: {
       isLive: false,
       liveId: "",
+      statusPending: false,
       title: saved.liveTitle || "",
       coverFile: saved.coverFile || "",
       coverHistory: saved.coverHistory || [],
@@ -791,11 +792,7 @@ export const useLiveStore = defineStore("live", {
         return
       }
       if (this.summary.liveId !== liveIdText) {
-        this.summary.liveId = liveIdText
-        this.summary.endReason = ""
-        this.summary.endedAt = ""
-        this.summary.duration = "00:00:00"
-        this.summary.timeline = []
+        this.summary = { ...emptyLiveSummary(), liveId: liveIdText }
       }
       if (!Array.isArray(this.summary.timeline)) {
         this.summary.timeline = []
@@ -923,15 +920,20 @@ export const useLiveStore = defineStore("live", {
       this.logs = this.logs.slice(0, 200)
       appendNativeLog(text).catch(() => {})
     },
-    persistLiveRecord() {
-      if (!this.summary.liveId) {
-        return
+    historyForUser(userId) {
+      return userId === String(this.userId) ? this.liveHistory : this.liveHistoryByUser[userId] || []
+    },
+    saveLiveRecord(userId, record) {
+      const history = this.historyForUser(userId)
+      const index = history.findIndex((item) => item.liveId === record.liveId)
+      const next = index === -1
+        ? [record, ...history].slice(0, 100)
+        : history.map((item, position) => position === index ? record : item)
+      if (userId === String(this.userId)) {
+        this.liveHistory = next
+      } else {
+        this.liveHistoryByUser = { ...this.liveHistoryByUser, [userId]: next }
       }
-      const record = summaryRecord(this.summary, this.live)
-      this.liveHistory = [
-        record,
-        ...this.liveHistory.filter((item) => item.liveId !== record.liveId),
-      ].slice(0, 100)
       this.persist()
     },
     syncLiveTimelineToHistory() {
@@ -1001,10 +1003,17 @@ export const useLiveStore = defineStore("live", {
       this.connected = true
     },
     async request(type, data, options) {
+      const userId = this.userId
       await this.connect()
+      if (this.userId !== userId) {
+        throw new Error("账号已切换，请重试该操作")
+      }
       try {
         return await acfunBackend.request(type, data, options)
       } catch (error) {
+        if (this.userId !== userId) {
+          throw error
+        }
         if (isAuthExpiredError(error)) {
           this.handleAuthExpired("登录状态")
           throw new Error(AUTH_EXPIRED_MESSAGE)
@@ -1012,9 +1021,12 @@ export const useLiveStore = defineStore("live", {
         if (this.tokenInfo && canRetryWithSavedToken(type) && isBackendNeedsLoginError(error)) {
           try {
             await this.ensureBackendToken()
+            if (this.userId !== userId) {
+              throw error
+            }
             return await acfunBackend.request(type, data, options)
           } catch (retryError) {
-            if (isAuthExpiredError(retryError)) {
+            if (this.userId === userId && isAuthExpiredError(retryError)) {
               this.handleAuthExpired("登录状态")
               throw new Error(AUTH_EXPIRED_MESSAGE)
             }
@@ -1145,6 +1157,8 @@ export const useLiveStore = defineStore("live", {
       this.room.accumulatedTime = 0
       this.live.isLive = false
       this.live.liveId = ""
+      this.live.statusPending = false
+      this.summary = emptyLiveSummary()
       this.live.streamName = ""
       this.live.streamUrl = ""
       this.live.streamKey = ""
@@ -1354,61 +1368,30 @@ export const useLiveStore = defineStore("live", {
       })
     },
     async loadRoom() {
-      const userId = this.userId
-      if (!userId) {
-        return false
-      }
+      const session = this.getLiveSession()
+      if (!session.userId) return false
       try {
-        const info = await this.request(BackendTypes.GET_USER_LIVE_INFO, { userID: Number(userId) })
-        if (this.userId !== userId) {
-          return false
-        }
-        const previousLiveId = this.room.liveId || this.live.liveId
-        this.room.isLive = Boolean(info.liveID)
-        this.room.liveId = info.liveID || ""
+        const info = await this.request(BackendTypes.GET_USER_LIVE_INFO, { userID: Number(session.userId) })
+        if (!this.observeLiveStatus(session, info.liveID)) return false
         this.room.onlineCount = info.onlineCount || 0
         const likeCount = parseCount(info.likeCount)
         if (likeCount !== null) {
           this.room.likeCount = likeCount
         }
-        if (info.liveID) {
-          this.live.liveId = info.liveID
-          this.live.isLive = true
-          this.markLiveTimerSeen(info.liveID)
-          this.pushLiveTimelinePoint()
-          this.persist()
-          if (info.liveID !== previousLiveId) {
-            this.startDanmu()
-          }
-          await this.loadWatchingList()
-        } else {
-          // GET_USER_LIVE_INFO 返回空 liveID → 主播未在直播。
-          // 如果之前还认为在直播（timer/isLive/summary 任一有线索），自动走收尾，把本场写入历史。
-          const uid = String(this.userId || "")
-          const hadOngoingSession =
-            this.live.isLive ||
-            !!this.liveTimerByUser[uid]?.startedAt ||
-            !!this.summary.liveId
-          if (hadOngoingSession) {
-            this.handleAutoStop("room offline").catch((error) => {
-              this.log(`自动关播收尾失败：${formatError(error)}`)
-            })
-          } else {
-            this.live.isLive = false
-            this.live.liveId = ""
-          }
-        }
-        return Boolean(info.liveID)
+        this.loadWatchingList().catch((error) => this.log(`观众列表获取失败：${formatError(error)}`))
+        return true
       } catch (error) {
-        this.log(`直播间信息获取失败：${formatError(error)}`)
+        this.markLiveStatusPending(session, error)
         return false
       }
     },
     async loadWatchingList() {
-      if (!this.room.liveId) {
+      const session = this.getLiveSession()
+      if (!session.liveId) {
         return
       }
-      const list = await this.request(BackendTypes.GET_WATCHING_LIST, { liveID: this.room.liveId })
+      const list = await this.request(BackendTypes.GET_WATCHING_LIST, { liveID: session.liveId })
+      if (!this.isCurrentLiveSession(session)) return
       const normalized = Array.isArray(list) ? list.map(normalizeWatchingUser) : []
       this.room.watchingList = normalized.filter((item) => !item.anonymousUser)
       this.room.billList = this.room.watchingList
@@ -1707,45 +1690,22 @@ export const useLiveStore = defineStore("live", {
       }
     },
     async loadLiveStatus() {
+      const session = this.getLiveSession()
+      if (!session.userId) return
       try {
         const status = await this.request(BackendTypes.GET_LIVE_STATUS)
-        const liveId = status.liveID || ""
-        this.live.isLive = Boolean(liveId)
-        this.live.liveId = liveId
+        if (!this.observeLiveStatus(session, status.liveID)) return
         this.live.title = status.title || this.live.title
         this.live.streamName = status.streamName || this.live.streamName
-        if (liveId) {
-          this.markLiveTimerSeen(liveId)
-          this.pushLiveTimelinePoint()
-          this.persist()
-          this.loadLiveCutInfo().catch(() => {})
-          this.loadLiveCutStatus().catch(() => {})
-        } else {
-          this.live.liveCutInfo = { status: false, url: "", redirectURL: "" }
-        }
+        this.persist()
+        this.loadLiveCutInfo().catch(() => {})
+        this.loadLiveCutStatus().catch(() => {})
       } catch (error) {
         if (isNotLiveError(error)) {
-          // 之前认为还在直播态，则走自动收尾，把本场写入历史；否则只清状态。
-          const uid = String(this.userId || "")
-          const hadOngoingSession =
-            this.live.isLive ||
-            this.room.isLive ||
-            !!this.liveTimerByUser[uid]?.startedAt ||
-            !!this.summary.liveId
-          if (hadOngoingSession) {
-            this.handleAutoStop("live status offline").catch((e) => {
-              this.log(`自动关播收尾失败：${formatError(e)}`)
-            })
-            return
-          }
-          this.room.isLive = false
-          this.room.liveId = ""
-          this.finishLiveTimer(Date.now(), true)
-          this.persist()
+          this.observeLiveStatus(session, "")
+        } else {
+          this.markLiveStatusPending(session, error)
         }
-        this.live.isLive = false
-        this.live.liveId = ""
-        this.live.liveCutInfo = { status: false, url: "", redirectURL: "" }
       }
     },
     async loadPushConfig() {
@@ -1882,7 +1842,11 @@ export const useLiveStore = defineStore("live", {
       return savedPath || file
     },
     async startLive() {
+      const userId = String(this.userId || "")
       const coverFile = await this.resolveUploadCover()
+      if (String(this.userId) !== userId) {
+        throw new Error("账号已切换，请重新开播")
+      }
       const data = await this.request(BackendTypes.START_LIVE, {
         title: this.live.title,
         coverFile,
@@ -1892,113 +1856,110 @@ export const useLiveStore = defineStore("live", {
         categoryID: Number(this.live.categoryId),
         subCategoryID: Number(this.live.subCategoryId),
       })
+      const current = this.getLiveSession()
+      if (current.userId !== userId) return
+      const liveId = String(data.liveID || "")
+      if (!liveId) throw new Error("AcFun 未返回直播场次")
+      if (current.liveId && current.liveId !== liveId) {
+        this.finalizeLive(current, { reason: "直播场次已变化", stopOutputs: false })
+      }
+      this.live.statusPending = false
       this.live.isLive = true
-      this.live.isLive = true
-      this.room.liveId = data.liveID
+      this.live.liveId = liveId
+      this.room.liveId = liveId
       this.room.isLive = true
       this.room.diamondCount = 0
       this.room.todayFansAdded = 0
-      this.startLiveTimer(data.liveID)
+      this.startLiveTimer(liveId)
       this.room.accumulatedTime = 0
-      this.summary.liveId = data.liveID
-      this.summary.timeline = []
-      this.summary.danmakuCount = 0
       this.pushLiveTimelinePoint(true)
       this.persist()
       this.log(`开播成功：${data.liveID}`)
       await this.startDanmu({ restart: true })
       await this.loadRoom()
     },
-    // 任意自动检测到关播的路径都走这里收尾：
-    //   - loadRoom 看到 GET_USER_LIVE_INFO 返回 liveID 为空
-    //   - loadLiveStatus 看到 "未开播/已关播" 错误
-    // 与 stopLive 不同：不向后端调 STOP_LIVE，但仍要 finishLiveTimer + persistLiveRecord
-    // + 异步 loadSummary / stopDanmu / 可选 stopObsStream。
-    //
-    // 防重入：基于 liveHistory 是否已包含该 liveId 判重，重复触发只清状态不再写历史。
-    async handleAutoStop(reason) {
-      const liveId = this.live.liveId || this.room.liveId || this.summary.liveId
+    getLiveSession() {
+      const userId = String(this.userId || "")
+      const liveId = String(this.live.liveId || this.room.liveId || this.liveTimerByUser[userId]?.liveId || "")
+      return { userId, liveId }
+    },
+    isCurrentLiveSession(session) {
+      const current = this.getLiveSession()
+      return current.userId === session.userId && current.liveId === session.liveId
+    },
+    markLiveStatusPending(session, error) {
+      if (!this.isCurrentLiveSession(session)) return
+      this.live.statusPending = true
+      this.log(`直播状态暂无法确认：${formatError(error)}`)
+    },
+    observeLiveStatus(session, observedLiveId) {
+      if (!this.isCurrentLiveSession(session)) return false
+      const liveId = String(observedLiveId || "")
+      this.live.statusPending = false
       if (!liveId) {
+        this.finalizeLive(session, { reason: "AcFun 显示已关播" })
         this.live.isLive = false
         this.room.isLive = false
         this.live.liveCutInfo = { status: false, url: "", redirectURL: "" }
-        return
+        return false
       }
-      // 已经记录过这场 → 只清状态
-      if (this.liveHistory.some((item) => item.liveId === liveId)) {
-        this.live.isLive = false
-        this.room.isLive = false
-        this.live.liveId = ""
-        this.room.liveId = ""
-        this.live.liveCutInfo = { status: false, url: "", redirectURL: "" }
-        return
+      if (session.liveId && session.liveId !== liveId) {
+        this.finalizeLive(session, { reason: "直播场次已变化", stopOutputs: false })
       }
+      this.live.liveId = liveId
+      this.room.liveId = liveId
+      this.live.isLive = true
+      this.room.isLive = true
+      this.markLiveTimerSeen(liveId)
+      this.pushLiveTimelinePoint()
+      this.persist()
+      if (liveId !== session.liveId) {
+        this.startDanmu({ restart: Boolean(session.liveId) })
+      }
+      return true
+    },
+    finalizeLive(session, { reason, duration, stopOutputs = true }) {
+      const { userId, liveId } = session
+      if (!userId || !liveId || !this.isCurrentLiveSession(session)) return
+      const alreadyRecorded = this.historyForUser(userId).some((item) => item.liveId === liveId)
+      const endedAt = Date.now()
+      const estimatedDuration = this.room.liveStartTime ? endedAt - this.room.liveStartTime : 0
+      this.ensureLiveSummary(liveId)
+      this.summary.endReason = reason
+      this.summary.endedAt = new Date(endedAt).toLocaleString()
+      this.summary.duration = this.formatDuration(Math.max(0, Number(duration) || estimatedDuration))
+      this.pushLiveTimelinePoint(true)
+      this.finishLiveTimer(endedAt)
       this.live.isLive = false
       this.room.isLive = false
-      this.live.liveCutInfo = { status: false, url: "", redirectURL: "" }
-      this.summary.liveId = liveId
-      this.summary.endReason = this.summary.endReason || reason
-      this.summary.endedAt = this.summary.endedAt || new Date().toLocaleString()
-      // 用本场计时器估算 duration，避免历史里出现 00:00:00。
-      // finishLiveTimer 之后 liveStartTime 会被清零，必须先算。
-      if (!this.summary.duration || this.summary.duration === "00:00:00") {
-        const sessionMs = this.room.liveStartTime ? Math.max(0, Date.now() - this.room.liveStartTime) : 0
-        if (sessionMs > 0) {
-          this.summary.duration = this.formatDuration(sessionMs)
-        }
-      }
-      this.finishLiveTimer(Date.now(), false)
-      this.pushLiveTimelinePoint(true)
-      this.persistLiveRecord()
+      this.live.statusPending = false
       this.live.liveId = ""
       this.room.liveId = ""
-      this.log(`检测到关播 (${reason})，已保存本场直播记录`)
-      this.loadSummary(liveId).catch((error) => {
+      this.live.liveCutInfo = { status: false, url: "", redirectURL: "" }
+      if (alreadyRecorded) {
+        this.persist()
+        return
+      }
+      this.saveLiveRecord(userId, summaryRecord(this.summary, this.live))
+      this.log(`直播已结束：${reason}`)
+      const updateSummary = this.loadSummary(session).catch((error) => {
         this.log(`直播统计获取失败：${formatError(error)}`)
       })
-      this.stopDanmu().catch(() => {})
+      if (!stopOutputs) return updateSummary
+      const stopDanmu = this.stopDanmu()
       if (this.obs.enabled && this.obs.stopStreamingAfterClose) {
-        this.stopObsStream().catch((error) => {
+        const stopObs = this.stopObsStream({ forSession: session }).catch((error) => {
           this.log(`OBS 停止推流失败：${formatError(error)}`)
         })
+        return Promise.all([updateSummary, stopDanmu, stopObs])
       }
+      return Promise.all([updateSummary, stopDanmu])
     },
     async stopLive() {
-      if (!this.live.liveId && !this.room.liveId) {
-        return
-      }
-      const liveId = this.live.liveId || this.room.liveId
-      const info = await this.request(BackendTypes.STOP_LIVE, { liveID: liveId })
-      this.live.isLive = false
-      this.room.isLive = false
-      this.live.liveId = ""
-      this.room.liveId = ""
-      this.live.liveCutInfo = { status: false, url: "", redirectURL: "" }
-      this.finishLiveTimer(Date.now(), false)
-      this.summary.liveId = liveId
-      this.summary.endReason = info.endReason || "author stopped"
-      this.summary.endedAt = new Date().toLocaleString()
-      this.summary.duration = this.formatDuration(info.duration || 0)
-      this.pushLiveTimelinePoint(true)
-      this.persistLiveRecord()
-      this.log(`直播已停止：${info.endReason || "author stopped"}`)
-      try {
-        await this.stopDanmu()
-      } catch {
-        // ignore
-      }
-      if (this.obs.enabled && this.obs.stopStreamingAfterClose) {
-        try {
-          await this.stopObsStream()
-        } catch (error) {
-          this.log(`OBS 停止推流失败：${formatError(error)}`)
-        }
-      }
-      try {
-        await this.loadSummary(liveId)
-      } catch (error) {
-        this.log(`直播统计获取失败：${formatError(error)}`)
-      }
+      const session = this.getLiveSession()
+      if (!session.userId || !session.liveId) return
+      const info = await this.request(BackendTypes.STOP_LIVE, { liveID: session.liveId })
+      await this.finalizeLive(session, { reason: info.endReason || "主播关播", duration: info.duration })
     },
     getObsOptions() {
       return {
@@ -2232,12 +2193,19 @@ export const useLiveStore = defineStore("live", {
       this.persist()
       this.log("OBS 已开始推流")
     },
-    async stopObsStream() {
+    async stopObsStream({ forSession } = {}) {
+      const stillClosingSession = () => !forSession || (
+        String(this.userId) === forSession.userId &&
+        !this.getLiveSession().liveId && this.summary.liveId === forSession.liveId
+      )
+      if (!stillClosingSession()) return
       const obs = await this.connectObsClient()
       const status = await obs.request("GetStreamStatus")
+      if (!stillClosingSession()) return
       if (status.outputActive) {
         await obs.request("StopStream")
       }
+      if (!stillClosingSession()) return
       this.obs.connected = true
       this.obs.streaming = false
       this.obs.lastStreamStopped = true
@@ -2316,23 +2284,24 @@ export const useLiveStore = defineStore("live", {
       this.persist()
       this.log("标题和封面已更新")
     },
-    async loadSummary(liveId) {
-      if (!liveId) {
-        return
-      }
+    async loadSummary({ userId, liveId }) {
+      if (String(this.userId) !== userId) return
       const data = await this.request(BackendTypes.GET_SUMMARY, { liveID: liveId })
-      this.summary.liveId = liveId
-      this.summary.endReason = this.summary.endReason || data.endReason || ""
-      this.summary.endedAt = this.summary.endedAt || new Date().toLocaleString()
-      this.summary.diamond = data.diamondCount || 0
-      this.summary.gift = data.giftCount || 0
-      this.summary.banana = data.bananaCount || 0
-      this.summary.watchCount = data.watchCount || 0
-      this.summary.likeCount = data.likeCount || 0
-      if (data.duration !== undefined && data.duration !== null) {
-        this.summary.duration = this.formatDuration(data.duration || 0)
+      const record = this.historyForUser(userId).find((item) => item.liveId === liveId)
+      if (!record) return
+      const stats = {
+        endReason: data.endReason || record.endReason,
+        diamond: data.diamondCount ?? record.diamond,
+        gift: data.giftCount ?? record.gift,
+        banana: data.bananaCount ?? record.banana,
+        watchCount: data.watchCount ?? record.watchCount,
+        likeCount: data.likeCount ?? record.likeCount,
+        duration: Number(data.duration) > 0 ? this.formatDuration(data.duration) : record.duration,
       }
-      this.persistLiveRecord()
+      if (String(this.userId) === userId && this.summary.liveId === liveId) {
+        Object.assign(this.summary, stats)
+      }
+      this.saveLiveRecord(userId, { ...record, ...stats })
     },
     formatDuration(ms) {
       const totalSeconds = Math.floor(ms / 1000)

@@ -62,6 +62,9 @@ jobs:
       - name: Test frontend backend client
         run: npm run test:backend-client
 
+      - name: Test live session regressions
+        run: npm run test:live-session
+
       - name: Build frontend
         run: npm run build
 
