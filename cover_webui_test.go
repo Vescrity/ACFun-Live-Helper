@@ -33,7 +33,7 @@ func TestCoverImportSharesValidationAndProducesAnIsolatedCrop(t *testing.T) {
 	app := NewApp(profile{dir: t.TempDir()}, false)
 	t.Cleanup(app.cancel)
 	mux := http.NewServeMux()
-	registerWebCover(mux, app)
+	t.Cleanup(registerWebUIHandlers(mux, app))
 	post := func(data []byte) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:15369/api/cover/import", bytes.NewReader(data))
 		request.Header.Set("Content-Type", "application/octet-stream")

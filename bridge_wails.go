@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"os/exec"
 	"runtime"
@@ -66,11 +67,11 @@ func (a *App) OpenExternalURL(rawURL string) error {
 	if a.ctx == nil {
 		return errors.New("application is not ready")
 	}
-	target := strings.TrimSpace(rawURL)
-	if target == "" {
-		return errors.New("url is empty")
+	target, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || target.Hostname() == "" || target.User != nil || (target.Scheme != "http" && target.Scheme != "https") {
+		return errors.New("只支持打开有效的 HTTP(S) 地址")
 	}
-	wailsRuntime.BrowserOpenURL(a.ctx, target)
+	wailsRuntime.BrowserOpenURL(a.ctx, target.String())
 	return nil
 }
 

@@ -1,39 +1,23 @@
-// WebUI API 辅助：WebUI 模式下通过 HTTP 调后端
-const API_BASE = '/api'
-
-async function apiGet(path) {
+async function webRequest(path, options = {}) {
+  let response
   try {
-    const res = await fetch(API_BASE + path)
-    if (!res.ok) return null
-    return res.json()
-  } catch {
-    return null
+    response = await fetch(`/api${path}`, { cache: 'no-store', ...options })
+  } catch (cause) {
+    throw new Error('无法连接主实例', { cause })
   }
+  if (!response.ok) {
+    throw new Error((await response.text()).trim() || `主实例返回 HTTP ${response.status}`)
+  }
+  return response
 }
 
-async function apiPost(path, body) {
-  try {
-    await fetch(API_BASE + path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain' },
-      body: String(body ?? ''),
-    })
-  } catch { /* ignore */ }
+async function webJSON(path, options) {
+  const response = await webRequest(path, options)
+  return response.json()
 }
 
-// 带 JSON 响应解析的 POST
-async function apiPostJSON(path, body) {
-  try {
-    const res = await fetch(API_BASE + path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain' },
-      body: String(body ?? ''),
-    })
-    if (!res.ok) return null
-    return res.json()
-  } catch {
-    return null
-  }
+function jsonRequest(method, data) {
+  return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }
 }
 
 function wailsApp() {
@@ -45,27 +29,19 @@ function wailsApp() {
 export async function getProfileName() {
   const app = wailsApp()
   if (app && app.GetProfileName) return app.GetProfileName()
-  return apiGet('/profile')
+  return webJSON('/profile')
 }
 
 export async function loadAppState() {
   const app = wailsApp()
   if (app && app.GetSharedState) return JSON.parse(await app.GetSharedState())
-  const response = await fetch('/api/state', { cache: 'no-store' })
-  if (!response.ok) throw new Error((await response.text()).trim())
-  return response.json()
+  return webJSON('/state')
 }
 
 export async function saveAppState(patch) {
   const app = wailsApp()
-  const body = JSON.stringify(patch)
-  if (app && app.PatchSharedState) return app.PatchSharedState(body)
-  const response = await fetch('/api/state', {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body,
-  })
-  if (!response.ok) throw new Error((await response.text()).trim())
+  if (app && app.PatchSharedState) return app.PatchSharedState(JSON.stringify(patch))
+  await webRequest('/state', jsonRequest('PATCH', patch))
 }
 
 export async function openCoverFile() {
@@ -88,11 +64,9 @@ export async function importCoverURL(url) {
 }
 
 async function importWebCover(body, contentType) {
-  const response = await fetch('/api/cover/import', {
+  const { ref } = await webJSON('/cover/import', {
     method: 'POST', headers: { 'Content-Type': contentType }, body,
   })
-  if (!response.ok) throw new Error((await response.text()).trim() || '导入封面失败')
-  const { ref } = await response.json()
   if (!ref) throw new Error('导入封面未返回图片标识')
   return ref
 }
@@ -100,92 +74,119 @@ async function importWebCover(body, contentType) {
 export async function copyText(text) {
   const app = wailsApp()
   if (app && app.CopyText) return app.CopyText(text)
-  if (navigator.clipboard) return navigator.clipboard.writeText(text)
+  if (!navigator.clipboard?.writeText) throw new Error('当前浏览器无法访问剪贴板，请手动复制')
+  return navigator.clipboard.writeText(text)
 }
 
 export async function openExternalURL(url) {
+  let target
+  try {
+    target = new URL(url)
+  } catch {
+    throw new Error('只支持打开有效的 HTTP(S) 地址')
+  }
+  if (!['http:', 'https:'].includes(target.protocol) || !target.hostname || target.username || target.password) {
+    throw new Error('只支持打开有效的 HTTP(S) 地址')
+  }
   const app = wailsApp()
-  if (app && app.OpenExternalURL) return app.OpenExternalURL(url)
-  window.open(url, "_blank", "noopener,noreferrer")
+  if (app && app.OpenExternalURL) return app.OpenExternalURL(target.href)
+  openBrowserTab(target.href)
+}
+
+function openBrowserTab(url) {
+  // Open a blank tab first so a null return reliably means the browser blocked it.
+  const tab = window.open('about:blank', '_blank')
+  if (!tab) throw new Error('浏览器拦截了新标签页，请允许本页面打开弹出窗口')
+  try {
+    tab.opener = null
+    const link = tab.document.createElement('a')
+    link.href = url
+    link.rel = 'noreferrer'
+    tab.document.body.append(link)
+    link.click()
+  } catch (error) {
+    tab.close()
+    throw error
+  }
 }
 
 export async function getSystemFonts() {
   const app = wailsApp()
   if (app && app.GetSystemFonts) return app.GetSystemFonts()
-  const data = await apiGet('/fonts')
+  const data = await webJSON('/fonts')
   return Array.isArray(data) ? data : []
 }
 
 export async function getOverlayBaseUrl() {
   const app = wailsApp()
   if (app && app.GetOverlayBaseUrl) return app.GetOverlayBaseUrl()
-  const data = await apiGet('/overlay-url')
-  if (data?.error) throw new Error(data.error)
-  return typeof data === 'string' ? data : ""
+  return webJSON('/overlay-url')
 }
 
 export async function getBackendURL({ mini = false } = {}) {
   const app = wailsApp()
-  if (app && app.GetBackendURL) return app.GetBackendURL()
-  return (await apiGet(mini ? '/backend-url?view=mini' : '/backend-url')) || ""
+  const url = app && app.GetBackendURL
+    ? await app.GetBackendURL()
+    : await webJSON(mini ? '/backend-url?view=mini' : '/backend-url')
+  if (typeof url !== 'string' || !url) throw new Error('主实例未提供内嵌后端地址')
+  return url
 }
 
 export async function getLogPath() {
   const app = wailsApp()
   if (app && app.GetLogPath) return app.GetLogPath()
-  const data = await apiGet('/log-path')
-  return data?.path ?? ""
+  return webJSON('/log-path')
 }
 
 export async function appendLog(message) {
   const app = wailsApp()
   if (app && app.AppendLog) return app.AppendLog(String(message || ""))
-  apiPost('/log', String(message || ""))
+  await webRequest('/log', {
+    method: 'POST', headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: String(message || ""),
+  })
 }
 
 export async function openLogFolder() {
   const app = wailsApp()
   if (app && app.OpenLogFolder) return app.OpenLogFolder()
-  apiPost('/log-folder')
+  await webRequest('/log-folder', { method: 'POST' })
 }
 
 export async function getSystemStats() {
   const app = wailsApp()
   if (app && app.GetSystemStats) return app.GetSystemStats()
-  const data = await apiGet('/stats')
-  return data ? { cpu: data.cpu ?? 0, memory: data.memory ?? 0 } : { cpu: 0, memory: 0 }
+  return webJSON('/stats')
 }
 
 export async function getNetworkDelay() {
   const app = wailsApp()
   if (app && app.GetNetworkDelay) return app.GetNetworkDelay()
-  const data = await apiGet('/delay')
-  return data?.delay ?? -1
+  const { delay } = await webJSON('/delay')
+  return delay
 }
 
 export async function setAlwaysOnTop(enabled) {
   const app = wailsApp()
   if (app && app.SetAlwaysOnTop) return app.SetAlwaysOnTop(enabled)
-  // WebUI: 浏览器无法强制置顶，忽略
+  throw new Error('浏览器不支持窗口置顶')
 }
 
 export async function setWindowSize(width, height) {
   const app = wailsApp()
   if (app && app.SetWindowSize) return app.SetWindowSize(width, height)
-  // WebUI: 由浏览器管理窗口大小
+  throw new Error('浏览器窗口大小由浏览器管理')
 }
 
 export async function isMiniMode() {
   const app = wailsApp()
   if (app && app.IsMiniMode) return app.IsMiniMode()
-  // WebUI: 路径以 /mini 开头即视为 mini 模式
-  return window.location.pathname.startsWith('/mini')
+  return window.location.pathname === '/mini'
 }
 
 export async function setMouseClickThrough(enable) {
   const app = wailsApp()
   if (app && app.SetMouseClickThrough) return app.SetMouseClickThrough(Boolean(enable))
-  // WebUI: 不支持鼠标穿透
+  throw new Error('浏览器不支持鼠标穿透')
 }
 
 export async function setMouseClickThroughHotkey(mods, vk) {
@@ -193,7 +194,7 @@ export async function setMouseClickThroughHotkey(mods, vk) {
   if (app && app.SetMouseClickThroughHotkey) {
     return app.SetMouseClickThroughHotkey(Number(mods) || 0, Number(vk) || 0)
   }
-  // WebUI: 不支持全局热键
+  throw new Error('浏览器不支持桌面全局热键')
 }
 
 export function onClickThroughToggle(handler) {
@@ -212,8 +213,7 @@ export function onClickThroughToggle(handler) {
 export async function launchMiniWindow() {
   const app = wailsApp()
   if (app && app.LaunchMiniWindow) return app.LaunchMiniWindow()
-  // WebUI: 前端直接在新标签页打开 /mini
-  window.open('/mini', '_blank', 'noopener,noreferrer')
+  openBrowserTab(new URL('/mini', window.location.href).href)
 }
 
 export async function downloadPlaybackToFile(userId, liveId, name) {
@@ -222,13 +222,7 @@ export async function downloadPlaybackToFile(userId, liveId, name) {
     const path = await app.DownloadPlaybackToFile(userId, liveId, name)
     return path ? { path } : null
   }
-  const response = await fetch('/api/playback/prepare', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ userId, liveId, name }),
-  })
-  if (!response.ok) throw new Error((await response.text()).trim() || '无法准备录播下载')
-  const { url } = await response.json()
+  const { url } = await webJSON('/playback/prepare', jsonRequest('POST', { userId, liveId, name }))
   const link = document.createElement('a')
   link.href = url
   link.download = ''
@@ -242,36 +236,26 @@ export async function getTTSVoices() {
   const app = wailsApp()
   if (app && app.GetTTSVoices) return app.GetTTSVoices()
 
-  // WebUI Fallback：调 HTTP 接口拉取发音人列表
-  const data = await apiGet('/tts/voices')
-  return Array.isArray(data) ? data : []
+  return webJSON('/tts/voices')
 }
 
 export async function generateTTS(provider, voiceName, text, speed, volume, pitch, languageHint) {
-  const app = wailsApp()
-  if (app && app.GenerateTTS) {
-    return app.GenerateTTS(
-      String(provider || ""),
-      String(voiceName || ""),
-      String(text || ""),
-      Number(speed) || 1.0,
-      Number(volume) || 80,
-      Number(pitch) || 1.0,
-      String(languageHint || "")
-    )
-  }
-
-  // WebUI Fallback：调 HTTP 接口合成语音，接收返回的 base64Uri 字符串
-  const res = await apiPostJSON('/tts/generate', JSON.stringify({
+  const settings = {
     provider: String(provider || ""),
     voiceName: String(voiceName || ""),
     text: String(text || ""),
     speed: Number(speed) || 1.0,
-    volume: Number(volume) || 80,
+    volume: Number.isFinite(Number(volume)) && volume != null ? Math.round(Number(volume)) : 80,
     pitch: Number(pitch) || 1.0,
     languageHint: String(languageHint || "")
-  }))
-  return res?.path ?? ""
+  }
+  const app = wailsApp()
+  if (app && app.GenerateTTS) {
+    const { provider, voiceName, text, speed, volume, pitch, languageHint } = settings
+    return app.GenerateTTS(provider, voiceName, text, speed, volume, pitch, languageHint)
+  }
+  const { audio } = await webJSON('/tts/generate', jsonRequest('POST', settings))
+  return audio
 }
 
 // 浏览器环境下触发 `<input type=file>` 选择文件

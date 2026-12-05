@@ -4,21 +4,19 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
+	"mime"
 	"net"
 	"net/http"
-	"os/exec"
-	"runtime"
-	"strings"
 )
 
-func isLocalWebUIRequest(r *http.Request) bool {
-	host, _, err := net.SplitHostPort(r.Host)
-	return err == nil && (host == "127.0.0.1" || host == "localhost")
-}
-
 func isLocalWebUIOrigin(r *http.Request) bool {
-	if !isLocalWebUIRequest(r) {
+	host, _, err := net.SplitHostPort(r.Host)
+	if err != nil {
+		host = r.Host
+	}
+	if host != "127.0.0.1" && host != "localhost" {
 		return false
 	}
 	if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+r.Host {
@@ -28,31 +26,43 @@ func isLocalWebUIOrigin(r *http.Request) bool {
 	return site == "" || site == "none" || site == "same-origin"
 }
 
-func registerWebUIHandlers(mux *http.ServeMux, app *App) func() {
-	mux.HandleFunc("/api/profile", jsonHandler(func() any { return app.GetProfileName() }))
-	mux.HandleFunc("/api/stats", jsonHandler(func() any { return app.GetSystemStats() }))
-	mux.HandleFunc("/api/delay", jsonHandler(func() any { return map[string]int{"delay": app.GetNetworkDelay()} }))
-	mux.HandleFunc("/api/fonts", jsonHandler(func() any { return app.GetSystemFonts() }))
+func registerWebUIHandlers(root *http.ServeMux, app *App) func() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/profile", jsonHandler(func() any { return app.GetProfileName() }))
+	mux.HandleFunc("GET /api/stats", jsonHandler(func() any { return app.GetSystemStats() }))
+	mux.HandleFunc("GET /api/delay", jsonHandler(func() any { return map[string]int{"delay": app.GetNetworkDelay()} }))
+	mux.HandleFunc("GET /api/fonts", jsonHandler(func() any { return app.GetSystemFonts() }))
 	mux.HandleFunc("GET /api/backend-url", func(w http.ResponseWriter, r *http.Request) {
-		if !isLocalWebUIRequest(r) {
-			http.Error(w, "Local request required", http.StatusForbidden)
+		if app.backendServer == nil {
+			http.Error(w, "主实例未启动", http.StatusServiceUnavailable)
 			return
 		}
-		w.Header().Set("Cache-Control", "no-store")
 		if r.URL.Query().Get("view") == "mini" {
-			if app.backendServer == nil {
-				http.Error(w, "主实例未启动", http.StatusServiceUnavailable)
-				return
-			}
 			writeJSON(w, app.backendServer.MiniURL())
 			return
 		}
 		writeJSON(w, app.GetBackendURL())
 	})
-	closePlayback := registerWebPlayback(mux, app)
-	mux.HandleFunc("/api/overlay-url", jsonHandler(func() any { return jsonOrError(app.GetOverlayBaseUrl()) }))
-	mux.HandleFunc("/api/tts/voices", jsonHandler(func() any { return jsonOrError(app.GetTTSVoices()) }))
-	mux.HandleFunc("/api/tts/generate", methodHandler("POST", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/overlay-url", func(w http.ResponseWriter, r *http.Request) {
+		target, err := app.GetOverlayBaseUrl()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		writeJSON(w, target)
+	})
+	mux.HandleFunc("GET /api/tts/voices", func(w http.ResponseWriter, r *http.Request) {
+		voices, err := app.GetTTSVoices()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, voices)
+	})
+	mux.HandleFunc("POST /api/tts/generate", func(w http.ResponseWriter, r *http.Request) {
+		if !requireJSON(w, r) {
+			return
+		}
 		var req struct {
 			Provider     string  `json:"provider"`
 			VoiceName    string  `json:"voiceName"`
@@ -62,71 +72,89 @@ func registerWebUIHandlers(mux *http.ServeMux, app *App) func() {
 			Pitch        float64 `json:"pitch"`
 			LanguageHint string  `json:"languageHint"`
 		}
-		// 解析前端传过来的语音合成参数
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		// 调用 Go 底层 Edge TTS 进行合成，返回 Base64 字符串
-		base64Uri, err := app.GenerateTTS(req.Provider, req.VoiceName, req.Text, req.Speed, req.Volume, req.Pitch, req.LanguageHint)
+		audio, err := app.GenerateTTS(req.Provider, req.VoiceName, req.Text, req.Speed, req.Volume, req.Pitch, req.LanguageHint)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		// 将 base64 字符串返回给前端
-		writeJSON(w, map[string]string{"path": base64Uri})
-	}))
-
-	mux.HandleFunc("/api/log-path", jsonHandler(func() any { return map[string]string{"path": app.GetLogPath()} }))
-	mux.HandleFunc("/api/state", stateHandler(app))
-
-	mux.HandleFunc("/api/copy-text", methodHandler("POST", func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
+		writeJSON(w, map[string]string{"audio": audio})
+	})
+	mux.HandleFunc("GET /api/log-path", func(w http.ResponseWriter, r *http.Request) {
+		path, err := app.GetLogPath()
 		if err != nil {
-			w.WriteHeader(http.StatusOK)
+			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		if runtime.GOOS == "linux" {
-			// 尝试 xclip；回退到什么都不做（浏览器端已 fallback 到 clipboard API）
-			cmd := exec.Command("xclip", "-selection", "clipboard")
-			cmd.Stdin = strings.NewReader(string(body))
-			_ = cmd.Run()
+		writeJSON(w, path)
+	})
+	mux.HandleFunc("POST /api/log", func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
 		}
-		w.WriteHeader(http.StatusOK)
-	}))
+		if err := app.AppendLog(string(body)); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /api/log-folder", func(w http.ResponseWriter, r *http.Request) {
+		if err := app.OpenLogFolder(); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
+		data, err := app.GetSharedState()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, data)
+	})
+	mux.HandleFunc("PATCH /api/state", func(w http.ResponseWriter, r *http.Request) {
+		if !requireJSON(w, r) {
+			return
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := app.PatchSharedState(string(body)); err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, errInvalidProfilePatch) {
+				status = http.StatusBadRequest
+			}
+			http.Error(w, err.Error(), status)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 
-	mux.HandleFunc("/api/open-url", methodHandler("POST", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-
-	mux.HandleFunc("/api/log", methodHandler("POST", func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		_ = app.AppendLog(string(body))
-		w.WriteHeader(http.StatusOK)
-	}))
-
-	mux.HandleFunc("/api/log-folder", methodHandler("POST", func(w http.ResponseWriter, r *http.Request) {
-		_ = app.OpenLogFolder()
-		w.WriteHeader(http.StatusOK)
-	}))
-
+	closePlayback := registerWebPlayback(mux, app)
 	registerWebCover(mux, app)
+	root.Handle("/api/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isLocalWebUIOrigin(r) {
+			http.Error(w, "只接受本机助手页面的请求", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		mux.ServeHTTP(w, r)
+	}))
 	return closePlayback
 }
 
-// ========== 辅助 ==========
-
 func jsonHandler(fn func() any) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, fn())
-	}
-}
-
-func jsonOrError(val any, err error) any {
-	if err != nil {
-		return map[string]string{"error": err.Error()}
-	}
-	return val
+	return func(w http.ResponseWriter, r *http.Request) { writeJSON(w, fn()) }
 }
 
 func writeJSON(w http.ResponseWriter, val any) {
@@ -134,41 +162,10 @@ func writeJSON(w http.ResponseWriter, val any) {
 	_ = json.NewEncoder(w).Encode(val)
 }
 
-func methodHandler(method string, fn http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != method {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		fn(w, r)
+func requireJSON(w http.ResponseWriter, r *http.Request) bool {
+	if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err == nil && mediaType == "application/json" {
+		return true
 	}
-}
-
-func stateHandler(app *App) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case "GET":
-			data, err := app.GetSharedState()
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			w.Header().Set("Cache-Control", "no-store")
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, data)
-		case "PATCH":
-			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-			if err := app.PatchSharedState(string(body)); err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		}
-	}
+	http.Error(w, "请求必须使用 JSON", http.StatusUnsupportedMediaType)
+	return false
 }

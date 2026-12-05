@@ -11,10 +11,6 @@ import (
 
 func registerWebCover(mux *http.ServeMux, app *App) {
 	mux.HandleFunc("POST /api/cover/import", func(w http.ResponseWriter, r *http.Request) {
-		if !isLocalWebUIOrigin(r) {
-			http.Error(w, "仅支持从本机助手导入封面", http.StatusForbidden)
-			return
-		}
 		var ref string
 		var err error
 		mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -44,10 +40,6 @@ func registerWebCover(mux *http.ServeMux, app *App) {
 		writeJSON(w, map[string]string{"ref": ref})
 	})
 	mux.HandleFunc("GET /api/cover/{ref}", func(w http.ResponseWriter, r *http.Request) {
-		if !isLocalWebUIOrigin(r) {
-			http.Error(w, "仅支持从本机助手读取封面", http.StatusForbidden)
-			return
-		}
 		data, format, err := app.readStoredCover(r.PathValue("ref"))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusNotFound)

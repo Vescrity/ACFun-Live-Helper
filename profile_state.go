@@ -18,6 +18,8 @@ type profileStatePatch struct {
 	Remove []string     `json:"remove"`
 }
 
+var errInvalidProfilePatch = errors.New("配置更新内容无效")
+
 func (a *App) readProfileState() (profileState, error) {
 	data, err := os.ReadFile(filepath.Join(a.profile.dir, "profile-state.json"))
 	if errors.Is(err, os.ErrNotExist) {
@@ -100,18 +102,21 @@ func (a *App) PatchSharedState(payload string) error {
 	if a.isMini {
 		return errors.New("悬浮窗不能保存共享配置")
 	}
-	var patch profileStatePatch
+	var patch *profileStatePatch
 	if err := json.Unmarshal([]byte(payload), &patch); err != nil {
-		return err
+		return fmt.Errorf("%w: %v", errInvalidProfilePatch, err)
+	}
+	if patch == nil {
+		return errInvalidProfilePatch
 	}
 	for key, value := range patch.Set {
 		if err := validateSharedSetting(key, value); err != nil {
-			return err
+			return fmt.Errorf("%w: %v", errInvalidProfilePatch, err)
 		}
 	}
 	for _, key := range patch.Remove {
 		if err := validateSharedSetting(key, nil); err != nil {
-			return err
+			return fmt.Errorf("%w: %v", errInvalidProfilePatch, err)
 		}
 	}
 	if len(patch.Set) == 0 && len(patch.Remove) == 0 {
