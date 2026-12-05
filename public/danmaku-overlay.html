@@ -253,7 +253,6 @@
       const params = new URLSearchParams(window.location.search)
       const feed = document.querySelector("#feed")
       const state = {
-        backendUrl: params.get("backendUrl") || "ws://127.0.0.1:15368/",
         liverUID: Number(params.get("liverUID") || 0),
         tokenInfo: decodeBase64Json(params.get("token")),
         style: {
@@ -479,7 +478,7 @@
         return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
       }
 
-      function connect() {
+      async function connect() {
         if (!state.liverUID) {
           showPlaceholder()
           showStatus("未提供主播 UID，请检查浏览器源 URL 中的 liverUID 参数", { tone: "error" })
@@ -489,9 +488,20 @@
         closeSocket()
         clearReconnect()
 
-        showStatus(`正在连接 ${state.backendUrl} …`, { tone: "info" })
-
-        state.socket = new WebSocket(state.backendUrl)
+        showStatus("正在连接内嵌后端…", { tone: "info" })
+        try {
+          const response = await fetch("/backend-port", { cache: "no-store" })
+          const port = Number(await response.text())
+          if (!response.ok || !Number.isInteger(port) || port < 1 || port > 65535) {
+            throw new Error("弹幕源未取得后端端口")
+          }
+          state.socket = new WebSocket(`ws://127.0.0.1:${port}/`)
+        } catch (error) {
+          showPlaceholder()
+          showStatus(error.message || "连接内嵌后端失败", { tone: "error" })
+          scheduleReconnect()
+          return
+        }
         state.socket.onopen = async () => {
           try {
             if (state.tokenInfo && state.tokenInfo.userID) {

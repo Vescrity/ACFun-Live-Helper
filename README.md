@@ -272,8 +272,7 @@ Wails 构建产物默认位于 `build/bin/ACFun Live Helper.exe`。
 ├── app.go                # 共享业务逻辑
 ├── bridge_wails.go       # Wails 特有实现                    [build tag: wails]
 ├── bridge_webui.go       # WebUI HTTP API 实现               [build tag: !wails]
-├── embed_webui.go        # WebUI 嵌入前端静态资源             [build tag: !wails]
-├── embed_wails.go        # Wails 模式空桩                     [build tag: wails]
+├── assets.go             # 两种界面共用的嵌入式前端和弹幕源资源
 ├── main.go               # Wails 入口                        [build tag: wails]
 ├── main_webui.go         # WebUI 入口                        [build tag: !wails]
 ├── platform_*.go         # 平台窗口配置                       [build tag: *_&&wails]

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -28,7 +29,6 @@ var wsUpgrader = websocket.Upgrader{
 
 // Options controls the embedded backend WebSocket server.
 type Options struct {
-	Port   int
 	Debug  bool
 	TCP    bool
 	LogAll bool
@@ -57,14 +57,18 @@ func newAcFunLiveWithRetry(opts ...acfundanmu.Option) (*acfundanmu.AcFunLive, er
 	return nil, lastErr
 }
 
-// DefaultPort is the default WebSocket port the backend listens on.
-const DefaultPort = 15368
+type Server struct {
+	httpServer *http.Server
+	port       int
+	mu         sync.Mutex
+	clients    map[*websocket.Conn]struct{}
+}
 
-// Start launches the embedded acfunlive-backend WebSocket server.
-// It returns after the listener has been spawned in a background goroutine.
-func Start(opts Options) error {
-	if opts.Port < 1024 || opts.Port >= 65536 {
-		opts.Port = DefaultPort
+// Start binds the loopback listener before returning the server to the caller.
+func Start(opts Options) (*Server, error) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
 	}
 
 	debugFlag := opts.Debug || opts.LogAll
@@ -76,23 +80,42 @@ func Start(opts Options) error {
 
 	server_ch = messenger.New(1024, false)
 
+	server := &Server{
+		port:    listener.Addr().(*net.TCPAddr).Port,
+		clients: make(map[*websocket.Conn]struct{}),
+	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", wsHandler)
-
-	addr := fmt.Sprintf("127.0.0.1:%d", opts.Port)
-	server := &http.Server{
-		Addr:              addr,
+	mux.HandleFunc("/", server.wsHandler)
+	server.httpServer = &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: timeout,
 		IdleTimeout:       idleTimeout,
 	}
 	go func() {
-		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := server.httpServer.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("acfunlive-backend WebSocket server error: %v", err)
 		}
 	}()
-	debug("WebSocket server is running, the port is %d", opts.Port)
-	return nil
+	debug("WebSocket server is listening on %s", listener.Addr())
+	return server, nil
+}
+
+func (server *Server) Port() int {
+	return server.port
+}
+
+func (server *Server) Close() error {
+	server.mu.Lock()
+	clients := server.clients
+	server.clients = nil
+	server.mu.Unlock()
+
+	err := server.httpServer.Close()
+	// WebSocket connections are hijacked and must be closed separately.
+	for client := range clients {
+		_ = client.Close()
+	}
+	return err
 }
 
 func danmuClient() acfundanmu.DanmuClient {
@@ -139,12 +162,26 @@ func (conn *wsConn) send(msg string) error {
 }
 
 // 处理 WebSocket 连接
-func wsHandler(w http.ResponseWriter, r *http.Request) {
+func (server *Server) wsHandler(w http.ResponseWriter, r *http.Request) {
 	c, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		log.Printf("WebSocket upgrade failed: %v", err)
 		return
 	}
+	server.mu.Lock()
+	if server.clients == nil {
+		server.mu.Unlock()
+		_ = c.Close()
+		return
+	}
+	server.clients[c] = struct{}{}
+	server.mu.Unlock()
+	defer func() {
+		_ = c.Close()
+		server.mu.Lock()
+		delete(server.clients, c)
+		server.mu.Unlock()
+	}()
 	conn := &wsConn{
 		c:          c,
 		remoteAddr: c.RemoteAddr().String(),
@@ -154,9 +191,8 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 		return c.SetReadDeadline(time.Now().Add(idleTimeout))
 	})
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	defer conn.c.Close()
 	defer conn.debug("WebSocket connection close")
 	conn.debug("WebSocket connection open")
 

@@ -108,7 +108,8 @@ export async function getOverlayBaseUrl() {
   const app = wailsApp()
   if (app && app.GetOverlayBaseUrl) return app.GetOverlayBaseUrl()
   const data = await apiGet('/overlay-url')
-  return data?.error ?? (typeof data === 'string' ? data : "")
+  if (data?.error) throw new Error(data.error)
+  return typeof data === 'string' ? data : ""
 }
 
 export async function getBackendPort() {

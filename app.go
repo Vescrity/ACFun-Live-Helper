@@ -30,6 +30,7 @@ type App struct {
 	profile       profile
 	ctx           context.Context
 	cancel        context.CancelFunc
+	backendServer *backend.Server
 	backendPort   int
 	overlayServer *http.Server
 	overlayURL    string
@@ -59,7 +60,6 @@ func NewApp(selectedProfile profile, isMini bool) *App {
 		profile:       selectedProfile,
 		ctx:           ctx,
 		cancel:        cancel,
-		backendPort:   envInt("ACLIVE_BACKEND_PORT", backend.DefaultPort),
 		isMini:        isMini,
 		stopStatsChan: make(chan struct{}),
 	}
@@ -102,6 +102,7 @@ func (a *App) closeLogFile() {
 	a.logMu.Lock()
 	defer a.logMu.Unlock()
 	if a.logFile != nil {
+		log.SetOutput(os.Stderr)
 		_ = a.logFile.Close()
 		a.logFile = nil
 	}
@@ -253,28 +254,25 @@ func (a *App) GetBackendPort() int {
 }
 
 func (a *App) startBackend() error {
-	if isPortOpen(a.backendPort) {
-		log.Printf("acfunlive-backend port %d already in use; skipping embedded start", a.backendPort)
-		return nil
-	}
-
-	opts := backend.Options{
-		Port:   a.backendPort,
+	server, err := backend.Start(backend.Options{
 		Debug:  true,
 		TCP:    envBool("ACLIVE_BACKEND_TCP"),
 		LogAll: envBool("ACLIVE_BACKEND_LOGALL"),
-	}
-	if err := backend.Start(opts); err != nil {
+	})
+	if err != nil {
 		return err
 	}
-
-	for index := 0; index < 20; index++ {
-		if isPortOpen(a.backendPort) {
-			return nil
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	a.backendServer = server
+	a.backendPort = server.Port()
 	return nil
+}
+
+func (a *App) stopBackend() {
+	if a.backendServer != nil {
+		if err := a.backendServer.Close(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("failed to close embedded backend: %v", err)
+		}
+	}
 }
 
 // ========== 共享业务逻辑：Overlay 弹幕服务器（SSE） ==========
@@ -283,9 +281,7 @@ const overlayPreferredPort = 15370
 
 func (a *App) GetOverlayBaseUrl() (string, error) {
 	if a.overlayURL == "" {
-		if err := a.startOverlayServer(); err != nil {
-			return "", err
-		}
+		return "", errors.New("弹幕源服务未启动")
 	}
 	return a.overlayURL + "/danmaku-overlay.html", nil
 }
@@ -313,16 +309,22 @@ func (a *App) startOverlayServer() error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/events", a.serveOverlayEvents)
 	mux.HandleFunc("/style.json", a.serveOverlayStyle)
+	mux.HandleFunc("/backend-port", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, strconv.Itoa(a.backendPort))
+	})
 	mux.HandleFunc("/", a.serveOverlayAsset)
 
 	a.overlayURL = "http://" + listener.Addr().String()
-	a.overlayServer = &http.Server{
+	server := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
+	a.overlayServer = server
 
 	go func() {
-		if err := a.overlayServer.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("danmaku overlay server stopped: %v", err)
 		}
 	}()
@@ -338,9 +340,8 @@ func (a *App) stopOverlayServer(parent context.Context) {
 	defer cancel()
 	if err := a.overlayServer.Shutdown(ctx); err != nil {
 		log.Printf("failed to stop danmaku overlay server: %v", err)
+		_ = a.overlayServer.Close()
 	}
-	a.overlayServer = nil
-	a.overlayURL = ""
 }
 
 func (a *App) serveOverlayEvents(response http.ResponseWriter, request *http.Request) {
@@ -447,33 +448,11 @@ func (a *App) serveOverlayAsset(response http.ResponseWriter, request *http.Requ
 
 	response.Header().Set("Cache-Control", "no-store")
 
-	// Try embedded assets first (WebUI mode — compiled into the binary)
 	if serveEmbeddedAsset(response, request, assetPath) {
 		return
 	}
 
-	// Fallback: disk directories (development or Wails mode)
-	if served := serveDiskAsset(response, request, filepath.Join("public", assetPath)); served {
-		return
-	}
-	if served := serveDiskAsset(response, request, filepath.Join("dist", assetPath)); served {
-		return
-	}
-
 	http.NotFound(response, request)
-}
-
-func serveDiskAsset(response http.ResponseWriter, request *http.Request, filePath string) bool {
-	resolvedPath, err := filepath.Abs(filePath)
-	if err != nil {
-		return false
-	}
-	info, err := os.Stat(resolvedPath)
-	if err != nil || info.IsDir() {
-		return false
-	}
-	http.ServeFile(response, request, resolvedPath)
-	return true
 }
 
 // ========== 共享业务逻辑：系统信息 ==========
@@ -619,15 +598,6 @@ func sanitizePlaybackFileName(name string) string {
 
 // ========== 工具函数 ==========
 
-func isPortOpen(port int) bool {
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 500*time.Millisecond)
-	if err != nil {
-		return false
-	}
-	_ = conn.Close()
-	return true
-}
-
 func imageExtension(mimeType string) string {
 	switch strings.ToLower(mimeType) {
 	case "image/jpeg":
@@ -649,14 +619,6 @@ func contentType(assetPath string) string {
 		return mimeType
 	}
 	return "application/octet-stream"
-}
-
-func envInt(name string, fallback int) int {
-	value, err := strconv.Atoi(strings.TrimSpace(os.Getenv(name)))
-	if err != nil {
-		return fallback
-	}
-	return value
 }
 
 func envBool(name string) bool {

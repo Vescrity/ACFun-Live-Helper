@@ -31,14 +31,12 @@ func (a *App) startup(ctx context.Context) {
 		log.Printf("failed to setup log file: %v", err)
 	}
 	log.Printf("==== ACFun Live Helper started; os=%s arch=%s ====", runtime.GOOS, runtime.GOARCH)
-	if err := a.startOverlayServer(); err != nil {
-		log.Printf("failed to start danmaku overlay server: %v", err)
-	}
-	if err := a.startBackend(); err != nil {
-		log.Printf("failed to start embedded acfunlive-backend: %v", err)
+	if !a.isMini {
+		if err := a.startOverlayServer(); err != nil {
+			log.Printf("failed to start danmaku overlay server: %v", err)
+		}
 	}
 
-	a.stopStatsChan = make(chan struct{})
 	go a.trackSystemStats()
 
 	// 仅悬浮 mini 进程注册全局热键（默认 Ctrl+Alt+Shift+G），用于切换鼠标穿透模式。
@@ -275,6 +273,8 @@ func (a *App) LaunchMiniWindow() error {
 		"ACLIVE_MINI_TOKEN="+token,
 		"ACLIVE_MINI_TOKEN_FILE="+tokenFile.Name(),
 		"ACLIVE_PARENT_PID="+strconv.Itoa(os.Getpid()),
+		"ACLIVE_PARENT_BACKEND_PORT="+strconv.Itoa(a.backendPort),
+		"ACLIVE_PARENT_OVERLAY_URL="+a.overlayURL,
 	)
 	if err := cmd.Start(); err != nil {
 		_ = os.Remove(tokenFile.Name())

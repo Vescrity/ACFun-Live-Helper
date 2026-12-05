@@ -1,5 +1,3 @@
-//go:build !wails
-
 package main
 
 import (
@@ -10,11 +8,11 @@ import (
 
 //go:embed all:dist
 //go:embed all:public
-var webuiAssets embed.FS
+var embeddedAssets embed.FS
 
 var (
-	webuiDistFS   = mustSubFS(webuiAssets, "dist")
-	webuiPublicFS = mustSubFS(webuiAssets, "public")
+	frontendFS = mustSubFS(embeddedAssets, "dist")
+	publicFS   = mustSubFS(embeddedAssets, "public")
 )
 
 func mustSubFS(fsys fs.FS, dir string) fs.FS {
@@ -29,7 +27,7 @@ func mustSubFS(fsys fs.FS, dir string) fs.FS {
 // It checks public/ first (overlay HTML, medals), then dist/ (frontend build).
 // Returns true if the asset was found and served.
 func serveEmbeddedAsset(w http.ResponseWriter, r *http.Request, assetPath string) bool {
-	for _, fsys := range []http.FileSystem{http.FS(webuiPublicFS), http.FS(webuiDistFS)} {
+	for _, fsys := range []http.FileSystem{http.FS(publicFS), http.FS(frontendFS)} {
 		f, err := fsys.Open(assetPath)
 		if err != nil {
 			continue
@@ -43,10 +41,4 @@ func serveEmbeddedAsset(w http.ResponseWriter, r *http.Request, assetPath string
 		return true
 	}
 	return false
-}
-
-// webuiRootHandler returns an http.Handler that serves the embedded dist/
-// frontend (Vue build output).
-func webuiRootHandler() http.Handler {
-	return http.FileServer(http.FS(webuiDistFS))
 }

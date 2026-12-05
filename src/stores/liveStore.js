@@ -466,7 +466,7 @@ function defaultState() {
     : []
   const savedSummary = normalizeLiveSummary(saved.liveSummary)
   return {
-    backendUrl: saved.backendUrl || "ws://localhost:15368/",
+    backendUrl: "",
     connected: false,
     lastError: "",
     tokenInfo: saved.tokenInfo || null,
@@ -638,7 +638,6 @@ export const useLiveStore = defineStore("live", {
       this.liveDailyStatsByUser = liveDailyStatsByUser
       this.liveTimerByUser = liveTimerByUser
       const stateObj = {
-        backendUrl: this.backendUrl,
         tokenInfo: this.tokenInfo,
         userName: this.userName,
         userId: this.userId,
@@ -719,7 +718,6 @@ export const useLiveStore = defineStore("live", {
         const prevTokenInfo = this.tokenInfo
         const prevUserId = this.userId
         // 合并后端状态到当前 store（后端数据优先，实现跨窗口同步）
-        if (backendState.backendUrl !== undefined) this.backendUrl = backendState.backendUrl
         if (backendState.tokenInfo !== undefined) this.tokenInfo = backendState.tokenInfo
         if (backendState.userName !== undefined) this.userName = backendState.userName
         if (backendState.userId !== undefined) this.userId = backendState.userId
@@ -994,6 +992,9 @@ export const useLiveStore = defineStore("live", {
       })
     },
     async connect() {
+      if (!this.backendUrl) {
+        throw new Error("未取得内嵌后端的连接地址")
+      }
       this.bindBackendEvents()
       acfunBackend.setUrl(this.backendUrl)
       await acfunBackend.connect()
