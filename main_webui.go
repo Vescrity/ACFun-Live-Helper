@@ -63,7 +63,8 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
-	registerWebUIHandlers(mux, app)
+	closePlayback := registerWebUIHandlers(mux, app)
+	defer closePlayback()
 
 	// /mini 路由：模拟 mini 悬浮窗模式，让前端 isMiniMode 返回 true
 	mux.HandleFunc("/mini", func(w http.ResponseWriter, r *http.Request) {

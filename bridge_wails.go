@@ -3,14 +3,10 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log"
-	"net/url"
 	"os"
 	"os/exec"
 	"runtime"
@@ -109,119 +105,25 @@ func (a *App) OpenCoverFile() (string, error) {
 
 // ========== Wails 录播下载（弹出保存对话框） ==========
 
-func (a *App) DownloadPlaybackToFile(rawURL string, suggestedName string) (string, error) {
-	if a.ctx == nil {
-		return "", errors.New("application is not ready")
+func (a *App) DownloadPlaybackToFile(userID, liveID, suggestedName string) (string, error) {
+	download, err := a.openPlayback(a.ctx, userID, liveID, suggestedName)
+	if err != nil {
+		return "", err
 	}
-	target := strings.TrimSpace(rawURL)
-	if target == "" {
-		return "", errors.New("url is empty")
-	}
-	defaultName := strings.TrimSpace(suggestedName)
-	if defaultName == "" {
-		defaultName = "playback.ts"
-	}
-	defaultName = sanitizePlaybackFileName(defaultName)
-	if looksLikeM3U8URL(target) {
-		defaultName = swapPlaybackExt(defaultName, ".ts")
-	}
+	defer download.Close()
 	savePath, err := wailsRuntime.SaveFileDialog(a.ctx, wailsRuntime.SaveDialogOptions{
 		Title:           "保存录播",
-		DefaultFilename: defaultName,
+		DefaultFilename: download.name,
 		Filters: []wailsRuntime.FileFilter{
 			{DisplayName: "视频文件 (*.ts;*.mp4;*.flv)", Pattern: "*.ts;*.mp4;*.flv"},
 			{DisplayName: "所有文件 (*.*)", Pattern: "*.*"},
 		},
 	})
-	if err != nil {
+	if err != nil || savePath == "" {
 		return "", err
 	}
-	if savePath == "" {
-		return "", nil
-	}
-	client := newPlaybackHTTPClient()
-	resp, err := playbackGet(a.ctx, client, target)
-	if err != nil {
+	if err := download.saveAs(a.ctx, savePath); err != nil {
 		return "", err
-	}
-	defer resp.Body.Close()
-	contentType := resp.Header.Get("Content-Type")
-	peek, err := io.ReadAll(io.LimitReader(resp.Body, 8*1024))
-	if err != nil {
-		return "", fmt.Errorf("读取响应失败: %w", err)
-	}
-	isM3U8 := strings.Contains(strings.ToLower(contentType), "mpegurl") ||
-		bytes.HasPrefix(bytes.TrimSpace(peek), []byte("#EXTM3U")) ||
-		looksLikeM3U8URL(target)
-	if isM3U8 {
-		rest, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return "", fmt.Errorf("读取 m3u8 索引失败: %w", err)
-		}
-		playlistBody := append([]byte{}, peek...)
-		playlistBody = append(playlistBody, rest...)
-		baseURL, err := url.Parse(resp.Request.URL.String())
-		if err != nil {
-			return "", fmt.Errorf("解析 m3u8 base url 失败: %w", err)
-		}
-		segments, err := parseM3U8Segments(playlistBody, baseURL)
-		if err != nil {
-			return "", fmt.Errorf("解析 m3u8 失败: %w", err)
-		}
-		if len(segments) == 0 {
-			return "", errors.New("m3u8 索引内没有可下载的视频段")
-		}
-		out, err := os.Create(savePath)
-		if err != nil {
-			return "", fmt.Errorf("创建本地文件失败: %w", err)
-		}
-		writer := bufio.NewWriterSize(out, 1<<20)
-		for index, segURL := range segments {
-			if err := a.ctx.Err(); err != nil {
-				out.Close()
-				os.Remove(savePath)
-				return "", fmt.Errorf("已取消: %w", err)
-			}
-			segResp, err := playbackGet(a.ctx, client, segURL)
-			if err != nil {
-				out.Close()
-				os.Remove(savePath)
-				return "", fmt.Errorf("下载第 %d/%d 段失败: %w", index+1, len(segments), err)
-			}
-			if _, copyErr := io.Copy(writer, segResp.Body); copyErr != nil {
-				segResp.Body.Close()
-				out.Close()
-				os.Remove(savePath)
-				return "", fmt.Errorf("写入第 %d/%d 段失败: %w", index+1, len(segments), copyErr)
-			}
-			segResp.Body.Close()
-		}
-		if err := writer.Flush(); err != nil {
-			out.Close()
-			os.Remove(savePath)
-			return "", fmt.Errorf("刷新缓冲失败: %w", err)
-		}
-		if err := out.Close(); err != nil {
-			return "", fmt.Errorf("关闭文件失败: %w", err)
-		}
-		return savePath, nil
-	}
-	out, err := os.Create(savePath)
-	if err != nil {
-		return "", fmt.Errorf("创建本地文件失败: %w", err)
-	}
-	if _, err := out.Write(peek); err != nil {
-		out.Close()
-		os.Remove(savePath)
-		return "", fmt.Errorf("写入本地文件失败: %w", err)
-	}
-	if _, err := io.Copy(out, resp.Body); err != nil {
-		out.Close()
-		os.Remove(savePath)
-		return "", fmt.Errorf("写入本地文件失败: %w", err)
-	}
-	if err := out.Close(); err != nil {
-		return "", fmt.Errorf("关闭文件失败: %w", err)
 	}
 	return savePath, nil
 }

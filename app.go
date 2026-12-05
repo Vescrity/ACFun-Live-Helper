@@ -1,8 +1,6 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -12,7 +10,6 @@ import (
 	"mime"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -488,94 +485,6 @@ func (a *App) trackSystemStats() {
 
 func (a *App) GetSystemFonts() []string {
 	return getPlatformFonts()
-}
-
-// ========== 共享业务逻辑：录播下载辅助 ==========
-
-func newPlaybackHTTPClient() *http.Client {
-	return &http.Client{
-		Timeout: 0,
-		Transport: &http.Transport{
-			ResponseHeaderTimeout: 60 * time.Second,
-		},
-	}
-}
-
-func playbackGet(ctx context.Context, client *http.Client, rawURL string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("构造请求失败: %w", err)
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (ACFunLiveHelper)")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("请求失败: %w", err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		resp.Body.Close()
-		return nil, fmt.Errorf("远程返回 HTTP %d", resp.StatusCode)
-	}
-	return resp, nil
-}
-
-func parseM3U8Segments(body []byte, base *url.URL) ([]string, error) {
-	var segments []string
-	scanner := bufio.NewScanner(bytes.NewReader(body))
-	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		u, err := url.Parse(line)
-		if err != nil {
-			return nil, err
-		}
-		abs := base.ResolveReference(u).String()
-		segments = append(segments, abs)
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-	return segments, nil
-}
-
-func looksLikeM3U8URL(rawURL string) bool {
-	parsed, err := url.Parse(rawURL)
-	if err != nil {
-		return false
-	}
-	return strings.HasSuffix(strings.ToLower(parsed.Path), ".m3u8")
-}
-
-func swapPlaybackExt(name, newExt string) string {
-	ext := filepath.Ext(name)
-	if ext == "" {
-		return name + newExt
-	}
-	return strings.TrimSuffix(name, ext) + newExt
-}
-
-func sanitizePlaybackFileName(name string) string {
-	const forbidden = "<>:\"/\\|?*"
-	mapped := strings.Map(func(r rune) rune {
-		if r < 0x20 {
-			return '_'
-		}
-		if strings.ContainsRune(forbidden, r) {
-			return '_'
-		}
-		return r
-	}, name)
-	mapped = strings.TrimSpace(mapped)
-	if mapped == "" {
-		mapped = "playback.mp4"
-	}
-	if len([]rune(mapped)) > 120 {
-		runes := []rune(mapped)
-		mapped = string(runes[:120])
-	}
-	return mapped
 }
 
 // ========== 工具函数 ==========
