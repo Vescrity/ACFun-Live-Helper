@@ -226,11 +226,26 @@ export async function broadcastOverlayStyle(payload) {
   apiPost('/overlay-style', String(payload || ""))
 }
 
-export async function downloadPlaybackToFile(url, suggestedName) {
+export async function downloadPlaybackToFile(userId, liveId, name) {
   const app = wailsApp()
-  if (app && app.DownloadPlaybackToFile) return app.DownloadPlaybackToFile(String(url || ""), String(suggestedName || ""))
-  if (url) window.open(url, "_blank", "noopener,noreferrer")
-  return ""
+  if (app && app.DownloadPlaybackToFile) {
+    const path = await app.DownloadPlaybackToFile(userId, liveId, name)
+    return path ? { path } : null
+  }
+  const response = await fetch('/api/playback/prepare', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ userId, liveId, name }),
+  })
+  if (!response.ok) throw new Error((await response.text()).trim() || '无法准备录播下载')
+  const { url } = await response.json()
+  const link = document.createElement('a')
+  link.href = url
+  link.download = ''
+  document.body.append(link)
+  link.click()
+  link.remove()
+  return { browser: true }
 }
 
 export async function getTTSVoices() {

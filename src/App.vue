@@ -2497,51 +2497,24 @@ function openLiveCut() {
   run(() => openExternalURL(target), "已打开剪辑页面")
 }
 
-// 下载本场录播：先复用/拉取 playback URL，再调 Wails 后端的保存对话框 + 流式下载。
 const downloadBusy = reactive({})
 
-function suggestPlaybackFileName(item) {
-  const base = String(item.title || item.liveId || "playback").replace(/[\\/:*?"<>|]+/g, "_").trim()
-  // 录播多为 mp4，加扩展名让保存对话框过滤器命中
-  return `${base || "playback"}.mp4`
-}
-
 async function downloadPlayback(item) {
-  if (!item || !item.liveId) {
-    return
-  }
-  if (downloadBusy[item.liveId]) {
-    return
-  }
+  if (!item?.liveId || downloadBusy[item.liveId]) return
   downloadBusy[item.liveId] = true
+  showToast("正在准备录播下载…")
   try {
-    let playback = item.playback
-    if (!playback?.url && !playback?.backupURL) {
-      try {
-        playback = await store.fetchPlayback(item.liveId)
-      } catch (error) {
-        showToast(`录播获取失败：${error?.message || error}`)
-        return
-      }
+    const result = await downloadPlaybackToFile(String(store.userId), String(item.liveId), String(item.title || item.liveId))
+    if (result?.path) {
+      showToast(`录播已保存到：${result.path}`)
+      store.log(`录播已保存到：${result.path}`)
+    } else if (result?.browser) {
+      showToast("录播已准备好，请在浏览器下载列表查看")
     }
-    const target = playback?.url || playback?.backupURL
-    if (!target) {
-      showToast("该场没有可下载的录播")
-      return
-    }
-    showToast("已开始下载录播，文件较大请耐心等待")
-    try {
-      const savedPath = await downloadPlaybackToFile(target, suggestPlaybackFileName(item))
-      if (savedPath) {
-        showToast(`录播已保存到：${savedPath}`)
-        store.log(`录播已保存到：${savedPath}`)
-      }
-      // savedPath 为空表示用户取消保存对话框，不弹错误
-    } catch (error) {
-      const message = error?.message || String(error)
-      store.log(`录播下载失败：${message}`)
-      showToast(`录播下载失败：${message}`)
-    }
+  } catch (error) {
+    const message = error?.message || String(error)
+    store.log(`录播下载失败：${message}`)
+    showToast(`录播下载失败：${message}`)
   } finally {
     delete downloadBusy[item.liveId]
   }

@@ -12,20 +12,25 @@ import (
 	"strings"
 )
 
-func registerWebUIHandlers(mux *http.ServeMux, app *App) {
+func isLocalWebUIRequest(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.Host)
+	return err == nil && (host == "127.0.0.1" || host == "localhost")
+}
+
+func registerWebUIHandlers(mux *http.ServeMux, app *App) func() {
 	mux.HandleFunc("/api/profile", jsonHandler(func() any { return app.GetProfileName() }))
 	mux.HandleFunc("/api/stats", jsonHandler(func() any { return app.GetSystemStats() }))
 	mux.HandleFunc("/api/delay", jsonHandler(func() any { return map[string]int{"delay": app.GetNetworkDelay()} }))
 	mux.HandleFunc("/api/fonts", jsonHandler(func() any { return app.GetSystemFonts() }))
 	mux.HandleFunc("GET /api/backend-url", func(w http.ResponseWriter, r *http.Request) {
-		host, _, err := net.SplitHostPort(r.Host)
-		if err != nil || (host != "127.0.0.1" && host != "localhost") {
+		if !isLocalWebUIRequest(r) {
 			http.Error(w, "Local request required", http.StatusForbidden)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, app.GetBackendURL())
 	})
+	closePlayback := registerWebPlayback(mux, app)
 	mux.HandleFunc("/api/overlay-url", jsonHandler(func() any { return jsonOrError(app.GetOverlayBaseUrl()) }))
 	mux.HandleFunc("/api/tts/voices", jsonHandler(func() any { return jsonOrError(app.GetTTSVoices()) }))
 	mux.HandleFunc("/api/tts/generate", methodHandler("POST", func(w http.ResponseWriter, r *http.Request) {
@@ -112,6 +117,7 @@ func registerWebUIHandlers(mux *http.ServeMux, app *App) {
 		}
 		writeJSON(w, map[string]string{"dataUrl": dataURL})
 	}))
+	return closePlayback
 }
 
 // ========== 辅助 ==========

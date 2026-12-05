@@ -14,8 +14,8 @@ export function CopyText(arg1) {
   return window['go']['main']['App']['CopyText'](arg1);
 }
 
-export function DownloadPlaybackToFile(arg1, arg2) {
-  return window['go']['main']['App']['DownloadPlaybackToFile'](arg1, arg2);
+export function DownloadPlaybackToFile(arg1, arg2, arg3) {
+  return window['go']['main']['App']['DownloadPlaybackToFile'](arg1, arg2, arg3);
 }
 
 export function GenerateTTS(arg1, arg2, arg3, arg4, arg5, arg6, arg7) {
