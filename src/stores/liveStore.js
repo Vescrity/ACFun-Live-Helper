@@ -9,19 +9,14 @@ import {
   normalizeManager,
   normalizeWatchingUser,
 } from "@/services/acfunBackend"
-import { ObsWebSocketClient } from "@/services/obsWebSocket"
 import { ttsService } from "@/services/ttsService"
-import { appendLog as appendNativeLog, readCoverFile, saveCoverImage, loadAppState } from "@/services/nativeBridge"
+import { appendLog as appendNativeLog, readCoverFile, saveCoverImage, loadAppState, saveAppState } from "@/services/nativeBridge"
 import { profileStorageKey } from "@/services/profileStorage"
 import { decodeProfileState, encodeProfileState, ProfileStateWriter } from "@/services/profileState"
 
 const profileWriters = new WeakMap()
 const pendingProfileSaves = new WeakSet()
-let obsClient = null
-let obsClientKey = ""
-let obsClientUnsubscribers = []
-let obsObservedStreaming = false
-let obsPreserveRestoreOnClose = false
+const obsPasswordSaves = new WeakMap()
 let liveTimelineSampler = null
 const LIVE_TIMELINE_SAMPLE_INTERVAL_MS = 60000
 
@@ -164,17 +159,6 @@ function wait(milliseconds) {
   return new Promise((resolve) => {
     window.setTimeout(resolve, milliseconds)
   })
-}
-
-function normalizeObsUrl(value) {
-  const text = String(value || "").trim()
-  if (!text) {
-    return "ws://127.0.0.1:4455"
-  }
-  if (/^wss?:\/\//i.test(text)) {
-    return text
-  }
-  return `ws://${text}`
 }
 
 function summaryRecord(summary, live, endedAtMs) {
@@ -513,17 +497,16 @@ function defaultState() {
       liveCutInfo: { status: false, url: "", redirectURL: "" },
     },
     obs: {
-      enabled: savedObs.enabled || false,
+      enabled: false,
       url: savedObs.url || "ws://127.0.0.1:4455",
-      password: savedObs.password || "",
+      hasPassword: false,
       browserSourceName: savedObs.browserSourceName || "",
       syncBrowserSourceOnConnect: savedObs.syncBrowserSourceOnConnect !== false,
-      browserSourceUrl: "",
-      lastBrowserSourceSyncedSourceName: "",
-      lastBrowserSourceSyncedUrl: "",
       connected: false,
       streaming: false,
-      shouldRestoreConnection: savedObs.shouldRestoreConnection || false,
+      refreshing: false,
+      revision: -1,
+      outputId: 0,
       lastStreamStopped: false,
       autoStartLive: savedObs.autoStartLive !== false,
       stopStreamingAfterClose: savedObs.stopStreamingAfterClose || false,
@@ -660,12 +643,9 @@ export const useLiveStore = defineStore("live", {
         },
         overlay: this.overlay,
         obs: {
-          enabled: this.obs.enabled,
           url: this.obs.url,
-          password: this.obs.password,
           browserSourceName: this.obs.browserSourceName,
           syncBrowserSourceOnConnect: this.obs.syncBrowserSourceOnConnect,
-          shouldRestoreConnection: this.obs.shouldRestoreConnection,
           autoStartLive: this.obs.autoStartLive,
           stopStreamingAfterClose: this.obs.stopStreamingAfterClose,
         },
@@ -1875,14 +1855,7 @@ export const useLiveStore = defineStore("live", {
         this.log(`直播统计获取失败：${formatError(error)}`)
       })
       if (!stopOutputs) return updateSummary
-      const stopDanmu = this.stopDanmu()
-      if (this.obs.enabled && this.obs.stopStreamingAfterClose) {
-        const stopObs = this.stopObsStream({ forSession: session }).catch((error) => {
-          this.log(`OBS 停止推流失败：${formatError(error)}`)
-        })
-        return Promise.all([updateSummary, stopDanmu, stopObs])
-      }
-      return Promise.all([updateSummary, stopDanmu])
+      return Promise.all([updateSummary, this.stopDanmu()])
     },
     async stopLive() {
       const session = this.getLiveSession()
@@ -1890,313 +1863,104 @@ export const useLiveStore = defineStore("live", {
       const info = await this.request(BackendTypes.STOP_LIVE, { liveID: session.liveId })
       await this.finalizeLive(session, { reason: info.endReason || "主播关播", duration: info.duration })
     },
-    getObsOptions() {
-      return {
-        url: normalizeObsUrl(this.obs.url),
-        password: this.obs.password,
+    async obsCommand(type, timeout = 60_000) {
+      const status = await this.request(type, undefined, { timeout })
+      if (status.revision >= this.obs.revision) {
+        const { revision, enabled, connected, streaming, lastStreamStopped, lastError, outputId } = status
+        Object.assign(this.obs, { revision, enabled, connected, streaming, lastStreamStopped, lastError, outputId })
       }
-    },
-    getObsClient() {
-      const options = this.getObsOptions()
-      const key = JSON.stringify(options)
-      if (obsClient && obsClientKey === key && obsClient.isConnected()) {
-        return obsClient
-      }
-      obsClientUnsubscribers.forEach((unsubscribe) => unsubscribe())
-      obsClientUnsubscribers = []
-      if (obsClient && obsClient.isConnected()) {
-        obsClient.disconnect()
-      }
-      obsClient = new ObsWebSocketClient(options)
-      obsClientKey = key
-      obsClientUnsubscribers = [
-        obsClient.on("event", (event) => this.handleObsEvent(event)),
-        obsClient.on("close", () => {
-          this.obs.connected = false
-          this.obs.streaming = false
-          if (!obsPreserveRestoreOnClose) {
-            this.obs.shouldRestoreConnection = false
-          }
-          this.obs.autoStartStatus = "idle"
-          this.persist()
-          this.log("OBS WebSocket 连接已关闭")
-        }),
-        obsClient.on("error", (error) => {
-          this.obs.lastError = formatError(error)
-          this.log(`OBS WebSocket 错误：${this.obs.lastError}`)
-        }),
-      ]
-      return obsClient
-    },
-    async connectObsClient({ syncBrowserSource = true } = {}) {
-      const client = this.getObsClient()
-      const shouldSyncBrowserSource = syncBrowserSource && !client.isConnected()
-      await client.connect()
-      this.obs.connected = true
-      this.obs.enabled = true
-      this.obs.shouldRestoreConnection = true
-      this.obs.lastError = ""
-      this.obs.url = normalizeObsUrl(this.obs.url)
-      this.persist()
-      if (shouldSyncBrowserSource && this.obs.syncBrowserSourceOnConnect) {
-        await this.syncObsBrowserSourceUrl({ client, force: true, required: false, silent: true })
-      }
-      return client
-    },
-    setObsBrowserSourceUrl(url) {
-      this.obs.browserSourceUrl = String(url || "").trim()
-    },
-    async syncObsBrowserSourceUrl({
-      client = null,
-      force = false,
-      required = true,
-      silent = false,
-    } = {}) {
-      if (!this.obs.syncBrowserSourceOnConnect && !force) {
-        return false
-      }
-
-      const inputName = String(this.obs.browserSourceName || "").trim()
-      const url = String(this.obs.browserSourceUrl || "").trim()
-      if (!inputName) {
-        if (required && !silent) {
-          throw new Error("请先填写 OBS 浏览器源名称")
-        }
-        return false
-      }
-      if (!url) {
-        if (required && !silent) {
-          throw new Error("浏览器来源 URL 尚未初始化")
-        }
-        return false
-      }
-      if (!client && !this.obs.connected) {
-        throw new Error("请先连接 OBS")
-      }
-
-      if (
-        !force
-        && this.obs.lastBrowserSourceSyncedSourceName === inputName
-        && this.obs.lastBrowserSourceSyncedUrl === url
-      ) {
-        return false
-      }
-
-      try {
-        const obs = client || await this.connectObsClient({ syncBrowserSource: false })
-        await obs.request("SetInputSettings", {
-          inputName,
-          inputSettings: { url },
-          overlay: true,
-        })
-        await obs.request("PressInputPropertiesButton", {
-          inputName,
-          propertyName: "refreshnocache",
-        })
-        this.obs.connected = true
-        this.obs.enabled = true
-        this.obs.lastError = ""
-        this.obs.lastBrowserSourceSyncedSourceName = inputName
-        this.obs.lastBrowserSourceSyncedUrl = url
-        this.persist()
-        this.log(`已同步并刷新 OBS 浏览器源：${inputName}`)
-        return true
-      } catch (error) {
-        const message = formatError(error)
-        this.obs.lastError = message
-        this.log(`OBS 浏览器源 URL 同步或刷新失败：${message}`)
-        if (!silent) {
-          throw error
-        }
-        return false
-      }
-    },
-    async restoreObsConnection() {
-      if (!this.obs.shouldRestoreConnection) {
-        return
-      }
-      try {
-        const obs = await this.connectObsClient()
-        await this.syncObsStreamStatus(obs)
-        this.log("OBS WebSocket 已自动重连")
-      } catch (error) {
-        this.obs.connected = false
-        this.obs.streaming = false
-        this.obs.shouldRestoreConnection = false
-        this.obs.autoStartStatus = "idle"
-        this.obs.lastError = formatError(error)
-        this.persist()
-        this.log(`OBS 自动重连失败：${this.obs.lastError}`)
-      }
-    },
-    rememberObsConnectionForNextLaunch() {
-      obsPreserveRestoreOnClose = true
-      this.obs.shouldRestoreConnection = Boolean(this.obs.connected)
-      this.persist()
-    },
-    handleObsEvent(event) {
-      if (event?.eventType !== "StreamStateChanged") {
-        return
-      }
-      const eventData = event.eventData || {}
-      const outputActive = Boolean(eventData.outputActive)
-      this.obs.streaming = outputActive
-      this.obs.connected = true
-      if (outputActive) {
-        obsObservedStreaming = true
-        this.obs.lastStreamStopped = false
-      } else {
-        if (!obsObservedStreaming && !this.obs.streaming) {
-          return
-        }
-        obsObservedStreaming = false
-        this.obs.lastStreamStopped = true
-        this.obs.autoStartStatus = "idle"
-      }
-    },
-    async syncObsStreamStatus(client) {
-      const obs = client || await this.connectObsClient()
-      const status = await obs.request("GetStreamStatus")
-      const outputActive = Boolean(status.outputActive)
-      if (this.obs.streaming && !outputActive) {
-        this.obs.lastStreamStopped = true
-      }
-      if (outputActive) {
-        obsObservedStreaming = true
-      }
-      this.obs.connected = true
-      this.obs.streaming = outputActive
-      this.obs.enabled = true
-      this.obs.lastError = ""
-      this.persist()
       return status
     },
-    async testObsConnection() {
-      const obs = await this.connectObsClient()
-      await this.syncObsStreamStatus(obs)
-      await this.pushObsStreamSettings()
-      this.log("OBS WebSocket 连接成功")
-    },
-    disconnectObs() {
-      this.obs.shouldRestoreConnection = false
-      this.obs.autoStartStatus = "idle"
-      if (obsClient && obsClient.isConnected()) {
-        obsClient.disconnect()
-      } else {
-        this.obs.connected = false
-        this.obs.streaming = false
+    async refreshObsStatus() {
+      if (this.obs.refreshing) return
+      this.obs.refreshing = true
+      try {
+        await this.obsCommand(BackendTypes.OBS_STATUS, 5000)
+      } finally {
+        this.obs.refreshing = false
       }
-      this.persist()
-      this.log("已主动断开 OBS WebSocket")
+    },
+    async setObsPassword(password) {
+      const before = obsPasswordSaves.get(this) ?? Promise.resolve()
+      const saving = before.catch(() => {}).then(async () => {
+        await saveAppState({ set: { '["obs","password"]': password } })
+        this.obs.hasPassword = password !== ""
+      })
+      obsPasswordSaves.set(this, saving)
+      try {
+        await saving
+      } finally {
+        if (obsPasswordSaves.get(this) === saving) obsPasswordSaves.delete(this)
+      }
+    },
+    async saveObsSettings() {
+      await Promise.all([this.saveConfigToBackend(), obsPasswordSaves.get(this)])
+    },
+    async testObsConnection() {
+      await this.saveObsSettings()
+      const status = await this.obsCommand(BackendTypes.OBS_CONNECT)
+      if (!status.connected) throw new Error(status.lastError || "OBS 连接已关闭")
+      if (!this.userId) return false
+      await this.obsCommand(BackendTypes.OBS_PUSH_CONFIG)
+      return true
+    },
+    async disconnectObs() {
+      await this.obsCommand(BackendTypes.OBS_DISCONNECT)
+    },
+    async syncObsBrowserSourceUrl() {
+      await this.saveObsSettings()
+      await this.obsCommand(BackendTypes.OBS_SYNC_SOURCE)
     },
     async pushObsStreamSettings() {
-      if (!this.live.streamUrl || !this.live.streamKey) {
-        await this.loadPushConfig()
-      }
-      if (!this.live.streamUrl || !this.live.streamKey) {
-        throw new Error("缺少推流地址或串流密钥")
-      }
-
-      const obs = await this.connectObsClient()
-      await obs.request("SetStreamServiceSettings", {
-        streamServiceType: "rtmp_common",
-        streamServiceSettings: {
-          service: "Custom",
-          server: this.live.streamUrl,
-          key: this.live.streamKey,
-          use_auth: false,
-        },
-      })
-      this.obs.connected = true
-      this.obs.enabled = true
-      this.obs.lastError = ""
-      this.persist()
-      this.log("已写入 OBS 推流地址和串流密钥")
+      await this.saveObsSettings()
+      await this.obsCommand(BackendTypes.OBS_PUSH_CONFIG)
     },
-    async startObsStream() {
-      const obs = await this.connectObsClient()
-      await obs.request("StartStream")
-      await this.syncObsStreamStatus(obs)
-      this.obs.streaming = true
-      this.obs.lastStreamStopped = false
-      this.persist()
-      this.log("OBS 已开始推流")
-    },
-    async stopObsStream({ forSession } = {}) {
-      const stillClosingSession = () => !forSession || (
-        String(this.userId) === forSession.userId &&
-        !this.getLiveSession().liveId && this.summary.liveId === forSession.liveId
-      )
-      if (!stillClosingSession()) return
-      const obs = await this.connectObsClient()
-      const status = await obs.request("GetStreamStatus")
-      if (!stillClosingSession()) return
-      if (status.outputActive) {
-        await obs.request("StopStream")
-      }
-      if (!stillClosingSession()) return
-      this.obs.connected = true
-      this.obs.streaming = false
-      this.obs.lastStreamStopped = true
-      this.obs.autoStartStatus = "idle"
-      this.obs.lastError = ""
-      this.persist()
-      this.log("OBS 已停止推流")
+    async stopObsStream() {
+      await this.obsCommand(BackendTypes.OBS_STOP)
     },
     async startObsAndAutoLive() {
+      if (this.obs.autoStartStatus !== "idle") return false
+      const userId = this.userId
+      if (!userId) throw new Error("请先登录 AcFun")
       try {
-        this.progress = "正在拉取推流配置…"
-        await this.loadPushConfig()
-        this.progress = "写入 OBS 推流参数…"
-        await this.pushObsStreamSettings()
-        this.progress = "启动 OBS 推流…"
-        await this.startObsStream()
-        if (this.obs.autoStartLive) {
-          return await this.waitForStreamAndStartLive()
-        }
-        return false
+        this.obs.autoStartStatus = "starting"
+        this.progress = "同步 AcFun 推流配置并启动 OBS…"
+        await this.saveObsSettings()
+        if (this.userId !== userId) throw new Error("账号已切换，请重试")
+        const status = await this.obsCommand(BackendTypes.OBS_START)
+        if (!status.started || !this.obs.autoStartLive || this.live.isLive || this.room.isLive) return false
+        return await this.waitForStreamAndStartLive(userId, status.streamName, status.outputId)
       } finally {
+        this.obs.autoStartStatus = "idle"
         this.progress = ""
       }
     },
-    async waitForStreamAndStartLive() {
-      if (this.live.isLive || this.room.isLive) {
-        return true
+    async waitForStreamAndStartLive(userId, streamName, outputId) {
+      if (!streamName) throw new Error("AcFun 没有返回用于检测转码的直播源")
+      const checkOutput = async () => {
+        if (this.userId !== userId) throw new Error("账号已切换，已停止等待开播")
+        const status = await this.obsCommand(BackendTypes.OBS_STATUS, 5000)
+        if (!status.connected || (outputId && status.outputId !== outputId) || (!outputId && status.lastStreamStopped)) {
+          throw new Error("OBS 输出已停止或变更，已停止等待开播")
+        }
+        outputId ||= status.outputId
+        return status.streaming
       }
-      if (!this.live.streamName) {
-        await this.loadPushConfig()
-      }
-      if (!this.live.streamName) {
-        throw new Error("缺少 streamName，无法检测转码")
-      }
-
       this.obs.autoStartStatus = "waiting"
-      const attempts = 36
-      const intervalMs = 5000
-      let sawObsStreaming = obsObservedStreaming
-      for (let index = 0; index < attempts; index += 1) {
-        this.progress = `等待 AcFun 接收 OBS 推流（${index + 1}/${attempts}）…`
-        const status = await this.syncObsStreamStatus()
-        if (status.outputActive) {
-          sawObsStreaming = true
+      for (let index = 0; index < 36; index += 1) {
+        this.progress = `等待 AcFun 接收 OBS 推流（${index + 1}/36）…`
+        if (await checkOutput()) {
+          const transcodes = await this.request(BackendTypes.GET_TRANSCODE_INFO, { streamName })
+          if (Array.isArray(transcodes) && transcodes.length && await checkOutput()) {
+            if (this.live.isLive || this.room.isLive) return true
+            this.obs.autoStartStatus = "starting"
+            this.progress = "检测到推流，正在开播…"
+            await this.startLive()
+            return true
+          }
         }
-        if (!status.outputActive && sawObsStreaming) {
-          this.obs.autoStartStatus = "idle"
-          this.obs.lastStreamStopped = true
-          throw new Error("OBS 已断流，已停止等待开播")
-        }
-        await this.loadTranscodeInfo()
-        if (this.live.transcodes.length > 0) {
-          this.obs.autoStartStatus = "starting"
-          this.progress = "检测到推流，正在开播…"
-          await this.startLive()
-          this.obs.autoStartStatus = "live"
-          this.log("检测到 OBS 推流到账，已自动开播")
-          return true
-        }
-        await wait(intervalMs)
+        await wait(5000)
       }
-      this.obs.autoStartStatus = "idle"
       throw new Error("等待 AcFun 接收到 OBS 推流超时")
     },
     async changeTitleAndCover() {

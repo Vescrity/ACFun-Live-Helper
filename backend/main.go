@@ -32,12 +32,15 @@ var wsUpgrader = websocket.Upgrader{
 
 // Options controls the embedded backend WebSocket server.
 type Options struct {
-	Debug          bool
-	TCP            bool
-	LogAll         bool
-	OnDanmu        func(string)
-	LoadCredential func() ([]byte, error)
-	SaveCredential func([]byte) error
+	Debug             bool
+	TCP               bool
+	LogAll            bool
+	OnDanmu           func(string)
+	LoadCredential    func() ([]byte, error)
+	SaveCredential    func([]byte) error
+	LoadOBSSettings   func() (OBSSettings, error)
+	SaveOBSConnection func(enabled, restore bool) error
+	OverlayURL        func() (string, error)
 }
 
 // newAcFunLiveWithRetry wraps acfundanmu.NewAcFunLive with a few quick retries
@@ -78,6 +81,7 @@ type Server struct {
 	sessionRevision uint64
 	loadCredential  func() ([]byte, error)
 	saveCredential  func([]byte) error
+	obs             *obsController
 }
 
 // Start binds the loopback listener before returning the server to the caller.
@@ -108,6 +112,7 @@ func Start(opts Options) (*Server, error) {
 		miniKey:        hex.EncodeToString(key[32:]),
 		loadCredential: opts.LoadCredential,
 		saveCredential: opts.SaveCredential,
+		obs:            newOBSController(opts),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", server.wsHandler)
@@ -134,6 +139,9 @@ func (server *Server) MiniURL() string {
 }
 
 func (server *Server) Close() error {
+	if server.obs != nil {
+		server.obs.close()
+	}
 	server.mu.Lock()
 	clients := server.clients
 	server.clients = nil
@@ -335,6 +343,10 @@ func (server *Server) wsHandler(w http.ResponseWriter, r *http.Request) {
 				server_ch.Broadcast(msg)
 				_ = conn.send(fmt.Sprintf(respNoDataJSON, requestForwardDataType, quote(reqID)))
 			}()
+			pool.Put(p)
+		case obsStatusType, obsConnectType, obsDisconnectType, obsSyncSourceType, obsPushConfigType, obsStartType, obsStopType:
+			userID := string(v.GetStringBytes("userID"))
+			go conn.handleOBSCommand(ctx, reqType, reqID, userID)
 			pool.Put(p)
 		default:
 			go func() {

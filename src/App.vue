@@ -803,7 +803,8 @@
             </label>
             <label>
               <span>OBS 密码</span>
-              <input v-model="store.obs.password" type="password" @change="store.persist" />
+              <input v-model="obsPasswordInput" type="password" autocomplete="new-password" :placeholder="store.obs.hasPassword ? '已保存，输入新密码可替换' : ''" @change="updateObsPassword()" />
+              <button v-if="store.obs.hasPassword" type="button" class="text-button" @click="updateObsPassword(true)">清除密码</button>
             </label>
             <label>
               <span>弹幕浏览器源</span>
@@ -824,14 +825,15 @@
               <span>连接后同步弹幕源 URL</span>
             </label>
           </div>
+          <p v-if="store.obs.lastError" role="status">{{ store.obs.lastError }}</p>
           <div class="button-row compact-buttons">
-            <button class="command" @click="run(() => store.testObsConnection(), 'OBS 已连接，推流码已同步')">
+            <button class="command" @click="run(() => store.testObsConnection(), (synced) => synced ? 'OBS 已连接，推流码已同步' : 'OBS 已连接')">
               <PlugZap :size="16" /><span>{{ store.obs.connected ? '检查' : '连接' }}</span>
             </button>
             <button v-if="store.obs.connected" class="command" @click="run(() => store.disconnectObs(), 'OBS 已断开')">
               <Unplug :size="16" /><span>断开</span>
             </button>
-            <button class="command" @click="run(() => store.syncObsBrowserSourceUrl({ force: true }), '已同步弹幕源 URL')">
+            <button class="command" @click="run(() => store.syncObsBrowserSourceUrl(), '已同步弹幕源 URL')">
               <MonitorPlay :size="16" /><span>同步弹幕源</span>
             </button>
             <button class="command" :disabled="!store.obs.connected" @click="run(() => store.pushObsStreamSettings(), '已同步推流码')">
@@ -1143,7 +1145,7 @@
             <div class="inline-input">
               <input :value="danmakuOverlayUrl" readonly />
                <button class="icon-button" title="复制" :disabled="!danmakuOverlayUrl" @click="copy(danmakuOverlayUrl)"><Clipboard :size="16" /></button>
-              <button class="icon-button" title="同步到 OBS" @click="run(() => store.syncObsBrowserSourceUrl({ force: true }), '已同步到 OBS 浏览器源')"><MonitorPlay :size="16" /></button>
+              <button class="icon-button" title="同步到 OBS" @click="run(() => store.syncObsBrowserSourceUrl(), '已同步到 OBS 浏览器源')"><MonitorPlay :size="16" /></button>
             </div>
           </label>
           <div class="overlay-section-row">
@@ -2358,6 +2360,16 @@ const obsToggleLabel = computed(() => {
   return "OBS 推流"
 })
 const obsToggleIcon = computed(() => (store.obs.streaming ? Square : Radio))
+const obsPasswordInput = ref("")
+
+function updateObsPassword(clear = false) {
+  const next = clear ? "" : obsPasswordInput.value
+  if (!clear && next === "") return
+  run(async () => {
+    await store.setObsPassword(next)
+    if (clear || obsPasswordInput.value === next) obsPasswordInput.value = ""
+  }, clear ? "已清除 OBS 密码" : "已保存 OBS 密码")
+}
 const historyDanmakuChartText = computed(() => historyDanmakuChartMode.value === "delta" ? "弹幕增量" : "累计弹幕数")
 const historyDanmakuChartUnit = computed(() => historyDanmakuChartMode.value === "delta" ? "/分钟" : "")
 const historyChartGridY = [56, 96, 136, 176, 220]
@@ -2668,9 +2680,6 @@ watch(() => store.overlay, () => {
   window.clearTimeout(overlayBroadcastTimer)
   overlayBroadcastTimer = window.setTimeout(pushOverlayStyle, 80)
 }, { deep: true })
-watch(danmakuOverlayUrl, (url) => {
-  store.setObsBrowserSourceUrl(url)
-}, { immediate: true })
 watch(() => store.ui.uiScale, (value) => {
   uiScalePercent.value = Math.round((Number(value) || 1) * 100)
 }, { immediate: true })
@@ -2834,6 +2843,7 @@ const qrExpireText = computed(() => {
 })
 
 let refreshTimer = 0
+let obsStatusTimer = 0
 let tickerTimer = 0
 let diagnosticTimer = 0
 let floatRuntimeTimer = 0
@@ -3009,7 +3019,9 @@ onMounted(async () => {
   if (!isMiniWindowProcess.value) {
     await store.loadFromBackend()
     pushOverlayStyle()
-    store.restoreObsConnection().catch(() => {})
+    const refreshOBS = () => store.refreshObsStatus().catch(() => {})
+    refreshOBS()
+    obsStatusTimer = window.setInterval(refreshOBS, 2000)
     await store.restoreSession().catch((error) => showToast(`恢复会话失败：${error.message}`))
     refreshTimer = window.setInterval(() => {
       if (store.isLoggedIn) {
@@ -3059,8 +3071,8 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
-  store.rememberObsConnectionForNextLaunch()
   window.clearInterval(refreshTimer)
+  window.clearInterval(obsStatusTimer)
   window.clearInterval(tickerTimer)
   window.clearInterval(diagnosticTimer)
   window.clearInterval(floatRuntimeTimer)

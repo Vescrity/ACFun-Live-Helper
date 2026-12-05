@@ -88,10 +88,8 @@ test("a danmaku disconnect leaves an ongoing broadcast and OBS running", { timeo
   const newSubscription = Promise.withResolvers()
   const startedAt = store.room.liveStartTime
   const unexpectedRequests = []
-  let obsStops = 0
   store.obs.enabled = true
   store.obs.stopStreamingAfterClose = true
-  store.stopObsStream = async () => { obsStops += 1 }
   store.request = async (type) => {
     if (type === BackendTypes.GET_USER_LIVE_INFO) return { liveID: "previous-live", onlineCount: 12 }
     if (type === BackendTypes.GET_WATCHING_LIST) return []
@@ -110,7 +108,6 @@ test("a danmaku disconnect leaves an ongoing broadcast and OBS running", { timeo
     assert.equal(store.room.liveId, "previous-live")
     assert.equal(store.room.liveStartTime, startedAt)
     assert.equal(store.liveHistory.length, 0)
-    assert.equal(obsStops, 0)
     assert.deepEqual(unexpectedRequests, [])
   } finally {
     store.stopLiveTimelineSampler()
