@@ -888,8 +888,8 @@
               <button class="command primary" @click="sendComment"><Send :size="16" /><span>发送</span></button>
             </div>
             <div class="danmaku-actions-row">
-              <button class="command" @click="run(() => store.loadRoom())"><RefreshCw :size="16" /><span>刷新</span></button>
-              <button class="command" @click="run(() => store.startDanmu({ restart: true }))"><Radio :size="16" /><span>重连</span></button>
+              <button class="command" @click="run(() => store.loadRoom({ refresh: true }))"><RefreshCw :size="16" /><span>刷新</span></button>
+              <button class="command" :disabled="!store.live.isLive || store.live.statusPending" @click="run(() => store.restartDanmu(), '已请求重连弹幕')"><Radio :size="16" /><span>重连</span></button>
               <button class="command" @click="store.room.danmakuList = []"><Trash2 :size="16" /><span>清空</span></button>
               <button class="command" :class="{ primary: store.tts.enabled }" @click="toggleTts" title="弹幕朗读开关">
                 <Volume2 :size="16" /><span>{{ store.tts.enabled ? "朗读中" : "朗读" }}</span>
@@ -3108,8 +3108,7 @@ function refreshCurrent() {
     run(() => store.connect(), "连接成功")
   } else if (store.activeTab === "room") {
     run(async () => {
-      await store.loadRoom()
-      await store.loadWatchingList()
+      await store.loadRoom({ refresh: true })
       await store.loadManagerList()
     })
   } else if (store.activeTab === "live") {

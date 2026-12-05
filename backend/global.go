@@ -1,31 +1,28 @@
 package backend
 
 import (
-	"strconv"
+	"encoding/json"
 	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/orzogc/acfundanmu"
-	"github.com/ugjka/messenger"
 )
 
 const (
-	heartbeatJSON   = `{"type":1}`                                        // 心跳包
-	respJSON        = `{"type":%d,"requestID":%s,"result":1,"data":%s}`   // 响应
-	respNoDataJSON  = `{"type":%d,"requestID":%s,"result":1}`             // 没有 data 的响应
-	respErrJSON     = `{"type":%d,"requestID":%s,"result":%d,"error":%s}` // 错误响应
-	danmuJSON       = `{"liverUID":%d,"type":%d,"data":%s}`               // 弹幕和信号数据
-	danmuNoDataJSON = `{"liverUID":%d,"type":%d}`                         // 没有数据的弹幕和信号数据
+	heartbeatJSON  = `{"type":1}`                                        // 心跳包
+	respJSON       = `{"type":%d,"requestID":%s,"result":1,"data":%s}`   // 响应
+	respNoDataJSON = `{"type":%d,"requestID":%s,"result":1}`             // 没有 data 的响应
+	respErrJSON    = `{"type":%d,"requestID":%s,"result":%d,"error":%s}` // 错误响应
 )
 
 // 基础类型
 const (
 	heartbeatType = iota + 1
 	loginType
-	setClientIDType
-	requestForwardDataType
-	forwardDataType
+	_
+	_
+	_
 	_ // 6 was used to upload credentials from the browser.
 	QRCodeLoginType
 	QRCodeScannedType
@@ -38,8 +35,8 @@ const (
 
 // 命令类型
 const (
-	getDanmuType = iota + 100
-	stopDanmuType
+	restartDanmuType = iota + 100
+	_
 	getWatchingListType
 	getBillboardType
 	getSummaryType
@@ -163,13 +160,10 @@ const (
 const timeout = 10 * time.Second
 const idleTimeout = 60 * time.Second
 
-var (
-	isDebug   *bool                // 是否调试
-	isTCP     *bool                // 弹幕客户端是否使用 TCP 连接
-	isLogAll  *bool                // 是否记录所有调试信息
-	quote     = strconv.Quote      // 给字符串加上双引号
-	server_ch *messenger.Messenger // server 间通讯的 channel
-)
+func quote(value string) string {
+	data, _ := json.Marshal(value)
+	return string(data)
+}
 
 // WebSocket 连接
 type wsConn struct {
@@ -188,24 +182,4 @@ type acLive struct {
 	ac               *acfundanmu.AcFunLive
 	visitorToken     string
 	visitorTokenTime time.Time
-	stateMu          sync.RWMutex
-	displayInfo      acfundanmu.DisplayInfo
-	hasDisplayInfo   bool
-	bananaCount      string
-}
-
-// 转发数据
-type forwardMsg struct {
-	requestID string
-	SourceID  string `json:"clientID"`
-	clientID  string
-	Message   string `json:"message"`
-}
-
-// broadcastMsg is sent to every WebSocket client connected to the embedded
-// backend. It is used for local synthetic events, such as echoing a comment
-// that AcFun accepts but may not push back to the sender.
-type broadcastMsg struct {
-	clientID string
-	Message  string
 }

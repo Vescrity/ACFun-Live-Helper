@@ -247,15 +247,22 @@ func (ac *AcFunLive) clientHeartbeat(ctx context.Context, interval int64) {
 
 // 启动弹幕 client
 func (ac *AcFunLive) clientStart(ctx context.Context, event bool, errCh chan<- error) {
+	var runErr error
 	defer func() {
-		if err := recover(); err != nil {
-			log.Printf("Recovering from panic in clientStart(), the error is:  %v", err)
-			log.Println("停止获取弹幕")
-			errCh <- err.(error)
-			close(errCh)
-			if event {
-				ac.callEvent(stopDanmu, err.(error))
+		if cause := recover(); cause != nil {
+			if err, ok := cause.(error); ok {
+				runErr = err
+			} else {
+				runErr = fmt.Errorf("弹幕客户端异常: %v", cause)
 			}
+		}
+		if ctx.Err() != nil {
+			runErr = nil
+		}
+		errCh <- runErr
+		close(errCh)
+		if event {
+			ac.callEvent(stopDanmu, runErr)
 		}
 	}()
 
@@ -265,7 +272,15 @@ func (ac *AcFunLive) clientStart(ctx context.Context, event bool, errCh chan<- e
 
 	// 用于关闭 danmuClient
 	clientCtx, clientCancel := context.WithCancel(ctx)
-	defer clientCancel()
+	var closeOnce sync.Once
+	closeClient := func() { closeOnce.Do(func() { _ = ac.danmuClient.Close("") }) }
+	defer func() {
+		clientCancel()
+		closeClient()
+	}()
+	if ctx.Err() != nil {
+		return
+	}
 
 	// WebSocket 连接可以直接发送注册消息，TCP 连接需要先握手
 	if ac.danmuClient.Type() == WebSocketDanmuClientType {
@@ -282,12 +297,11 @@ func (ac *AcFunLive) clientStart(ctx context.Context, event bool, errCh chan<- e
 
 	go func() {
 		<-clientCtx.Done()
-		ac.danmuClient.Close("")
+		closeClient()
 	}()
 
 	msgCh := make(chan message, queueLen)
 	payloadCh := make(chan *acproto.DownstreamPayload, queueLen)
-	hasError := false
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -303,15 +317,9 @@ func (ac *AcFunLive) clientStart(ctx context.Context, event bool, errCh chan<- e
 				if acErr != nil {
 					err = acErr
 				}
-				if !(errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed)) {
+				if ctx.Err() == nil && !(errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed)) {
 					log.Printf("接收弹幕数据出现错误：%v", err)
-					log.Printf("停止获取 uid 为 %d 的主播的直播弹幕", ac.t.liverUID)
-					hasError = true
-					errCh <- err
-					close(errCh)
-					if event {
-						ac.callEvent(stopDanmu, err)
-					}
+					runErr = err
 				}
 				putBytes(msg)
 				break
@@ -387,13 +395,6 @@ func (ac *AcFunLive) clientStart(ctx context.Context, event bool, errCh chan<- e
 	}()
 
 	wg.Wait()
-	if !hasError {
-		errCh <- nil
-		close(errCh)
-		if event {
-			ac.callEvent(stopDanmu, nil)
-		}
-	}
 }
 
 // 停止弹幕 client

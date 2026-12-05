@@ -16,16 +16,16 @@ func TestMiniViewDropsPreviousSessionEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	first := &session{ctx: context.Background()}
-	second := &session{ctx: context.Background()}
-	const live = `{"result":1,"data":{"liveID":"broadcast","onlineCount":34}}`
+	first := &session{ctx: context.Background(), uid: 123}
+	second := &session{ctx: context.Background(), uid: 123}
 	sub := func(account *session) *danmuSubscription {
 		return &danmuSubscription{ctx: account.ctx, account: account, liveID: "broadcast"}
 	}
 	oldEvents, newEvents := sub(first), sub(second)
-	s.mini.changeAccount(first, "123")
-	s.observeBroadcastReply(first, getUserLiveInfoType, "", 0, live)
-	s.publishOverlay(oldEvents, `{"type":1000,"liverUID":123,"data":{"content":"before relogin"}}`)
+	s.view.changeAccount(first, "123")
+	s.view.observe(first, "broadcast", 34)
+	s.danmu = oldEvents
+	s.publishDanmu(oldEvents, commentType, map[string]string{"content": "before relogin"})
 
 	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second}
 	conn, _, err := dialer.Dial(s.MiniURL(), nil)
@@ -54,10 +54,11 @@ func TestMiniViewDropsPreviousSessionEvents(t *testing.T) {
 	}
 
 	// Re-login can retain the UID and live ID, but it never retains the prior session's event stream.
-	s.mini.changeAccount(second, "123")
-	s.observeBroadcastReply(second, getUserLiveInfoType, "", 0, live)
-	s.publishOverlay(oldEvents, `{"type":1000,"liverUID":123,"data":{"content":"late event"}}`)
-	s.publishOverlay(newEvents, `{"type":1000,"liverUID":123,"data":{"content":"current event"}}`)
+	s.view.changeAccount(second, "123")
+	s.view.observe(second, "broadcast", 34)
+	s.publishDanmu(oldEvents, commentType, map[string]string{"content": "late event"})
+	s.danmu = newEvents
+	s.publishDanmu(newEvents, commentType, map[string]string{"content": "current event"})
 	if reset, recent := readState(); reset.LiveID != "" || len(recent) != 0 {
 		t.Fatalf("old room not cleared on re-login: %+v", reset)
 	}

@@ -8,7 +8,6 @@ require (
 	github.com/gorilla/websocket v1.5.3
 	github.com/orzogc/acfundanmu v0.0.0-20240910132643-93679007a97d
 	github.com/segmentio/encoding v0.4.1
-	github.com/ugjka/messenger v1.1.3
 	github.com/valyala/fasthttp v1.58.0
 	github.com/valyala/fastjson v1.6.4
 	github.com/wailsapp/wails/v2 v2.12.0

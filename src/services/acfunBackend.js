@@ -1,9 +1,6 @@
 export const BackendTypes = Object.freeze({
   HEARTBEAT: 1,
   LOGIN: 2,
-  SET_CLIENT_ID: 3,
-  REQUEST_FORWARD_DATA: 4,
-  FORWARD_DATA: 5,
   QR_CODE_LOGIN: 7,
   QR_CODE_SCANNED: 8,
   QR_CODE_LOGIN_CANCEL: 9,
@@ -12,8 +9,7 @@ export const BackendTypes = Object.freeze({
   LOGOUT: 12,
   MINI_STATE: 13,
 
-  GET_DANMU: 100,
-  STOP_DANMU: 101,
+  RESTART_DANMU: 100,
   GET_WATCHING_LIST: 102,
   GET_BILLBOARD: 103,
   GET_SUMMARY: 104,
