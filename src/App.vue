@@ -2124,8 +2124,7 @@ async function ensureFloatDanmuStarted() {
   }
   try {
     await store.ensureBackendToken()
-    await store.startDanmu()
-    floatDanmuStarted.value = true
+    floatDanmuStarted.value = await store.startDanmu()
   } catch (error) {
     console.error("悬浮窗弹幕监听启动失败:", error)
   }
