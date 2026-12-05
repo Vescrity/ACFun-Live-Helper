@@ -48,20 +48,24 @@ export async function getProfileName() {
   return apiGet('/profile')
 }
 
-// 通用状态持久化：后端文件存储（跨浏览器共享）
 export async function loadAppState() {
   const app = wailsApp()
-  if (app && app.GetSharedState) return JSON.parse(app.GetSharedState() || "{}")
-  return (await apiGet('/state')) || {}
+  if (app && app.GetSharedState) return JSON.parse(await app.GetSharedState())
+  const response = await fetch('/api/state', { cache: 'no-store' })
+  if (!response.ok) throw new Error((await response.text()).trim())
+  return response.json()
 }
 
-export async function saveAppState(state) {
+export async function saveAppState(patch) {
   const app = wailsApp()
-  if (app && app.SetSharedState) {
-    app.SetSharedState(JSON.stringify(state))
-    return
-  }
-  await apiPost('/state', JSON.stringify(state))
+  const body = JSON.stringify(patch)
+  if (app && app.PatchSharedState) return app.PatchSharedState(body)
+  const response = await fetch('/api/state', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body,
+  })
+  if (!response.ok) throw new Error((await response.text()).trim())
 }
 
 export async function openCoverFile() {
@@ -205,19 +209,6 @@ export async function launchMiniWindow() {
   window.open('/mini', '_blank', 'noopener,noreferrer')
 }
 
-export async function setSharedTheme(theme) {
-  const app = wailsApp()
-  if (app && app.SetSharedTheme) return app.SetSharedTheme(theme)
-  apiPost('/theme', theme)
-}
-
-export async function getSharedTheme() {
-  const app = wailsApp()
-  if (app && app.GetSharedTheme) return app.GetSharedTheme()
-  const data = await apiGet('/theme')
-  return data?.theme ?? ""
-}
-
 export async function setSharedFloatState(payload) {
   const app = wailsApp()
   if (app && app.SetSharedFloatState) return app.SetSharedFloatState(payload)
@@ -226,7 +217,8 @@ export async function setSharedFloatState(payload) {
 
 export async function getSharedFloatState() {
   const app = wailsApp()
-  return app && app.GetSharedFloatState ? app.GetSharedFloatState() : ""
+  if (app && app.GetSharedFloatState) return app.GetSharedFloatState()
+  return (await apiGet('/float-state'))?.state || ""
 }
 
 export async function broadcastOverlayStyle(payload) {

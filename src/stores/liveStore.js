@@ -11,10 +11,12 @@ import {
 } from "@/services/acfunBackend"
 import { ObsWebSocketClient } from "@/services/obsWebSocket"
 import { ttsService } from "@/services/ttsService"
-import { appendLog as appendNativeLog, readCoverFile, saveCoverImage, loadAppState, saveAppState } from "@/services/nativeBridge"
+import { appendLog as appendNativeLog, readCoverFile, saveCoverImage, loadAppState } from "@/services/nativeBridge"
 import { profileStorageKey } from "@/services/profileStorage"
+import { decodeProfileState, encodeProfileState, ProfileStateWriter } from "@/services/profileState"
 
-const STORAGE_KEY = "aclivehelper.state.v1"
+const profileWriters = new WeakMap()
+const pendingProfileSaves = new WeakSet()
 let obsClient = null
 let obsClientKey = ""
 let obsClientUnsubscribers = []
@@ -25,7 +27,7 @@ const LIVE_TIMELINE_SAMPLE_INTERVAL_MS = 60000
 
 function loadSavedState() {
   try {
-    return JSON.parse(localStorage.getItem(profileStorageKey(STORAGE_KEY)) || "{}")
+    return { ui: JSON.parse(localStorage.getItem(profileStorageKey("ui")) || "{}") }
   } catch {
     return {}
   }
@@ -191,13 +193,14 @@ function normalizeObsUrl(value) {
   return `ws://${text}`
 }
 
-function summaryRecord(summary, live = {}) {
+function summaryRecord(summary, live, endedAtMs) {
   return {
     id: summary.liveId || `${Date.now()}`,
     liveId: summary.liveId || "",
     title: live.title || "",
     coverFile: live.coverFile || "",
     endedAt: summary.endedAt || new Date().toLocaleString(),
+    endedAtMs,
     endReason: summary.endReason || "",
     duration: summary.duration || "00:00:00",
     watchCount: summary.watchCount || 0,
@@ -545,6 +548,7 @@ function defaultState() {
       lastError: "",
     },
     summary: liveTimerByUser[currentUid]?.startedAt ? savedSummary : emptyLiveSummary(),
+    liveSummaryByUser: {},
     // 当前登录用户的直播历史视图。真正的多账号存档在 liveHistoryByUser 里，
     // persist() 会把 liveHistory 同步写回 liveHistoryByUser[当前 userId]。
     liveHistory: savedLiveHistory.slice(0, 100),
@@ -572,6 +576,7 @@ function defaultState() {
       convertChinese: savedOverlay.convertChinese || "none",
     },
     logs: [],
+    profileSaveError: "",
     progress: "",
     eventsBound: false,
     activeTab: "account",
@@ -627,22 +632,34 @@ export const useLiveStore = defineStore("live", {
   },
   actions: {
     persist() {
-      // 把当前登录用户的 liveHistory 同步进 liveHistoryByUser，避免账号切换后丢失。
+      localStorage.setItem(profileStorageKey("ui"), JSON.stringify(this.ui))
+      if (!profileWriters.has(this) || pendingProfileSaves.has(this)) return
+      pendingProfileSaves.add(this)
+      queueMicrotask(() => {
+        pendingProfileSaves.delete(this)
+        this.saveConfigToBackend().catch(() => {})
+      })
+    },
+    sharedProfileSnapshot() {
       const uid = String(this.userId || "")
       const byUserSnapshot = { ...this.liveHistoryByUser }
+      const liveSummaryByUser = { ...this.liveSummaryByUser }
       if (uid) {
         byUserSnapshot[uid] = normalizeLiveHistoryRecords(this.liveHistory)
+        if (this.live.isLive || this.room.isLive) {
+          liveSummaryByUser[uid] = normalizeLiveSummary(this.summary)
+        } else if (!this.liveTimerByUser[uid]?.startedAt) {
+          delete liveSummaryByUser[uid]
+        }
       }
       this.liveHistoryByUser = byUserSnapshot
+      this.liveSummaryByUser = liveSummaryByUser
       const liveDailyStatsByUser = normalizeLiveDailyStatsByUser(this.liveDailyStatsByUser)
       const liveTimerByUser = normalizeLiveTimerByUser(this.liveTimerByUser)
       this.liveDailyStatsByUser = liveDailyStatsByUser
       this.liveTimerByUser = liveTimerByUser
-      const stateObj = {
-        tokenInfo: this.tokenInfo,
-        userName: this.userName,
-        userId: this.userId,
-        userProfile: this.userProfile,
+      return encodeProfileState({
+        account: { tokenInfo: this.tokenInfo, userName: this.userName, userId: this.userId, userProfile: this.userProfile },
         blockList: this.room.blockList,
         liveTitle: this.live.title,
         coverFile: this.live.coverFile,
@@ -654,7 +671,7 @@ export const useLiveStore = defineStore("live", {
         liveHistoryByUser: byUserSnapshot,
         liveDailyStatsByUser,
         liveTimerByUser,
-        liveSummary: this.live.isLive || this.room.isLive ? normalizeLiveSummary(this.summary) : emptyLiveSummary(),
+        liveSummaryByUser,
         giftStats: {
           dateRangeStart: this.giftStats.dateRangeStart,
           dateRangeEnd: this.giftStats.dateRangeEnd,
@@ -670,17 +687,19 @@ export const useLiveStore = defineStore("live", {
           autoStartLive: this.obs.autoStartLive,
           stopStreamingAfterClose: this.obs.stopStreamingAfterClose,
         },
-        ui: this.ui,
         tts: this.tts,
-      }
-      localStorage.setItem(profileStorageKey(STORAGE_KEY), JSON.stringify(stateObj))
+      })
     },
-    // 将当前完整配置保存到后端文件（供登入/登出时自动调用，或用户手动保存）
     async saveConfigToBackend() {
+      const writer = profileWriters.get(this)
+      if (!writer) throw new Error("共享配置尚未加载")
       try {
-        const raw = localStorage.getItem(profileStorageKey(STORAGE_KEY))
-        if (raw) await saveAppState(raw)
-      } catch { /* 后端不可用时忽略 */ }
+        await writer.save(this.sharedProfileSnapshot())
+        this.profileSaveError = ""
+      } catch (error) {
+        this.profileSaveError = `保存共享配置失败：${formatError(error)}`
+        throw error
+      }
     },
     setTheme(theme) {
       this.ui.theme = theme === "dark" ? "dark" : "light"
@@ -707,22 +726,16 @@ export const useLiveStore = defineStore("live", {
       this.resetGiftStatsResults()
       this.persist()
     },
-    // 从后端文件存储加载共享状态（跨窗口/浏览器同步）
-    // 返回 true 表示登录状态发生了变化
     async loadFromBackend() {
       try {
-        const raw = await loadAppState()
-        if (!raw) return false
-        const backendState = JSON.parse(raw)
-        if (!backendState || typeof backendState !== "object") return false
-        // 检测登录状态是否变化
-        const prevTokenInfo = this.tokenInfo
-        const prevUserId = this.userId
-        // 合并后端状态到当前 store（后端数据优先，实现跨窗口同步）
-        if (backendState.tokenInfo !== undefined) this.tokenInfo = backendState.tokenInfo
-        if (backendState.userName !== undefined) this.userName = backendState.userName
-        if (backendState.userId !== undefined) this.userId = backendState.userId
-        if (backendState.userProfile !== undefined) this.userProfile = backendState.userProfile
+        const backendState = decodeProfileState(await loadAppState())
+        const account = backendState.account
+        if (account) {
+          this.tokenInfo = account.tokenInfo || null
+          this.userName = account.userName || ""
+          this.userId = account.userId || ""
+          this.userProfile = normalizeUserProfile(account.userProfile, this.userId)
+        }
         if (backendState.blockList !== undefined) this.room.blockList = backendState.blockList
         if (backendState.liveTitle !== undefined) this.live.title = backendState.liveTitle
         if (backendState.coverFile !== undefined) this.live.coverFile = backendState.coverFile
@@ -731,25 +744,21 @@ export const useLiveStore = defineStore("live", {
         if (backendState.coverAspect !== undefined) this.live.coverAspect = backendState.coverAspect
         if (backendState.categoryId !== undefined) this.live.categoryId = backendState.categoryId
         if (backendState.subCategoryId !== undefined) this.live.subCategoryId = backendState.subCategoryId
-        if (backendState.liveHistoryByUser !== undefined) this.liveHistoryByUser = backendState.liveHistoryByUser
-        if (backendState.liveDailyStatsByUser !== undefined) this.liveDailyStatsByUser = backendState.liveDailyStatsByUser
-        if (backendState.liveTimerByUser !== undefined) this.liveTimerByUser = backendState.liveTimerByUser
-        if (backendState.overlay !== undefined) this.overlay = backendState.overlay
+        this.liveHistoryByUser = loadLiveHistoryByUser(backendState)
+        this.liveDailyStatsByUser = normalizeLiveDailyStatsByUser(backendState.liveDailyStatsByUser)
+        this.liveTimerByUser = normalizeLiveTimerByUser(backendState.liveTimerByUser)
+        this.liveSummaryByUser = backendState.liveSummaryByUser || {}
+        this.summary = normalizeLiveSummary(this.liveSummaryByUser[this.userId])
+        if (backendState.giftStats !== undefined) Object.assign(this.giftStats, backendState.giftStats)
+        if (backendState.overlay !== undefined) Object.assign(this.overlay, backendState.overlay)
         if (backendState.obs !== undefined) Object.assign(this.obs, backendState.obs)
-        if (backendState.ui !== undefined) Object.assign(this.ui, backendState.ui)
         if (backendState.tts !== undefined) Object.assign(this.tts, backendState.tts)
-        // 加载当前用户的历史记录
         this.loadHistoryForCurrentUser()
-        // 同步到 localStorage 作为本地缓存
-        localStorage.setItem(profileStorageKey(STORAGE_KEY), raw)
-        // 检测登录状态是否变化
-        const currTokenInfo = this.tokenInfo
-        const currUserId = this.userId
-        const tokenChanged = JSON.stringify(prevTokenInfo) !== JSON.stringify(currTokenInfo)
-        const userChanged = String(prevUserId) !== String(currUserId)
-        return tokenChanged || userChanged
-      } catch {
-        // 后端不可用时忽略，使用 localStorage 数据
+        profileWriters.set(this, new ProfileStateWriter(this.sharedProfileSnapshot()))
+        this.profileSaveError = ""
+        return true
+      } catch (error) {
+        this.profileSaveError = `读取共享配置失败：${formatError(error)}`
         return false
       }
     },
@@ -931,9 +940,8 @@ export const useLiveStore = defineStore("live", {
         : history.map((item, position) => position === index ? record : item)
       if (userId === String(this.userId)) {
         this.liveHistory = next
-      } else {
-        this.liveHistoryByUser = { ...this.liveHistoryByUser, [userId]: next }
       }
+      this.liveHistoryByUser = { ...this.liveHistoryByUser, [userId]: normalizeLiveHistoryRecords(next) }
       this.persist()
     },
     syncLiveTimelineToHistory() {
@@ -1087,7 +1095,6 @@ export const useLiveStore = defineStore("live", {
       await this.refreshUser()
       this.loadHistoryForCurrentUser()
       this.persist()
-      this.saveConfigToBackend()
       this.log(`登录成功：${this.userName || this.userId}`)
       await this.loadStartupLiveData()
       await this.startDanmu()
@@ -1119,7 +1126,6 @@ export const useLiveStore = defineStore("live", {
         await this.refreshUser()
         this.loadHistoryForCurrentUser()
         this.persist()
-        this.saveConfigToBackend()
         this.log(`二维码登录成功：${this.userName || this.userId}`)
         await this.loadStartupLiveData()
         await this.startDanmu()
@@ -1169,7 +1175,6 @@ export const useLiveStore = defineStore("live", {
       }
       ttsService.stop()
       this.persist()
-      this.saveConfigToBackend()
     },
     logout() {
       this.finishLiveTimer(Date.now(), !(this.live.isLive || this.room.isLive))
@@ -1940,7 +1945,7 @@ export const useLiveStore = defineStore("live", {
         this.persist()
         return
       }
-      this.saveLiveRecord(userId, summaryRecord(this.summary, this.live))
+      this.saveLiveRecord(userId, summaryRecord(this.summary, this.live, endedAt))
       this.log(`直播已结束：${reason}`)
       const updateSummary = this.loadSummary(session).catch((error) => {
         this.log(`直播统计获取失败：${formatError(error)}`)

@@ -1,8 +1,8 @@
 let storageScope = "preview"
 
-export function setStorageProfile(name) {
+export function setStorageProfile(name, mini) {
   if (typeof name === "string" && name) {
-    storageScope = `profile.${name}`
+    storageScope = `profile.${name}.${mini ? "mini" : "main"}`
   }
 }
 

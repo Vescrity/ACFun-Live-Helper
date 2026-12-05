@@ -45,7 +45,6 @@ func registerWebUIHandlers(mux *http.ServeMux, app *App) {
 	}))
 
 	mux.HandleFunc("/api/log-path", jsonHandler(func() any { return map[string]string{"path": app.GetLogPath()} }))
-	mux.HandleFunc("/api/theme", themeHandler(app))
 	mux.HandleFunc("/api/float-state", floatStateHandler(app))
 	mux.HandleFunc("/api/state", stateHandler(app))
 
@@ -84,7 +83,6 @@ func registerWebUIHandlers(mux *http.ServeMux, app *App) {
 		_ = app.BroadcastOverlayStyle(string(body))
 		w.WriteHeader(http.StatusOK)
 	}))
-
 
 	mux.HandleFunc("/api/cover/save", methodHandler("POST", func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -137,21 +135,6 @@ func methodHandler(method string, fn http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func themeHandler(app *App) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case "GET":
-			writeJSON(w, map[string]string{"theme": app.GetSharedTheme()})
-		case "POST":
-			body, _ := io.ReadAll(r.Body)
-			_ = app.SetSharedTheme(string(body))
-			w.WriteHeader(http.StatusOK)
-		default:
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		}
-	}
-}
-
 func floatStateHandler(app *App) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
@@ -167,22 +150,29 @@ func floatStateHandler(app *App) http.HandlerFunc {
 	}
 }
 
-
 func stateHandler(app *App) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case "GET":
-			data := app.GetSharedState()
-			if data == "" {
-				writeJSON(w, map[string]interface{}{})
+			data, err := app.GetSharedState()
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
+			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(data))
-		case "POST":
-			body, _ := io.ReadAll(r.Body)
-			_ = app.SetSharedState(string(body))
-			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, data)
+		case "PATCH":
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if err := app.PatchSharedState(string(body)); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
 		default:
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		}
