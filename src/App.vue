@@ -1746,8 +1746,6 @@ import {
   setWindowSize,
   isMiniMode,
   launchMiniWindow,
-  setSharedTheme,
-  getSharedTheme,
   setSharedFloatState,
   getSharedFloatState,
   setMouseClickThrough,
@@ -2893,14 +2891,11 @@ const qrExpireText = computed(() => {
 let refreshTimer = 0
 let tickerTimer = 0
 let diagnosticTimer = 0
-let floatThemeTimer = 0
 let floatRuntimeTimer = 0
 let coverPreviewRequest = 0
 
-watch(() => store.ui.theme, (theme) => {
-  if (!isMiniWindowProcess.value) {
-    setSharedTheme(theme).catch(() => {})
-  }
+watch(() => store.profileSaveError, (error) => {
+  if (error) showToast(error)
 })
 
 // === 弹幕 TTS 语音朗读控制 ===
@@ -3064,18 +3059,20 @@ onMounted(async () => {
   window.addEventListener("mouseup", handleFloatMouseUp)
   window.addEventListener("blur", handleFloatMouseUp)
   document.addEventListener("mouseleave", handleFloatMouseUp)
+  isMiniWindowProcess.value = await isMiniMode()
   await initializeNativeRuntime()
-  // 从后端文件存储加载共享状态（登录信息等跨窗口/浏览器同步）
-  await store.loadFromBackend()
-  store.restoreObsConnection().catch(() => {})
-  await store.restoreSession()
-  refreshTimer = window.setInterval(() => {
-    if (store.isLoggedIn) {
-      store.loadRoom()
-      store.loadManagerList().catch(() => {})
-      store.loadTranscodeInfo().catch(() => {})
-    }
-  }, 8000)
+  if (!isMiniWindowProcess.value) {
+    await store.loadFromBackend()
+    store.restoreObsConnection().catch(() => {})
+    await store.restoreSession()
+    refreshTimer = window.setInterval(() => {
+      if (store.isLoggedIn) {
+        store.loadRoom()
+        store.loadManagerList().catch(() => {})
+        store.loadTranscodeInfo().catch(() => {})
+      }
+    }, 8000)
+  }
   tickerTimer = window.setInterval(() => {
     store.room.ticker++
   }, 1000)
@@ -3084,10 +3081,7 @@ onMounted(async () => {
   updateDiagnosticData()
   diagnosticTimer = window.setInterval(updateDiagnosticData, 3000)
 
-  // 检测是否是悬浮窗精简进程，若是则自动切入悬浮弹幕页面
-  const mini = await isMiniMode()
-  isMiniWindowProcess.value = mini
-  if (mini) {
+  if (isMiniWindowProcess.value) {
     floatDanmakuActive.value = true
     // 按上次保存的缩放比例同步原生窗口尺寸
     if (floatScale.value !== 1) {
@@ -3097,9 +3091,6 @@ onMounted(async () => {
       ).catch(() => {})
     }
     await syncFloatRuntimeState()
-    await ensureFloatDanmuStarted()
-    await syncFloatTheme()
-    floatThemeTimer = window.setInterval(syncFloatTheme, 500)
     floatRuntimeTimer = window.setInterval(syncFloatRuntimeState, 1000)
 
     // 监听全局热键切换鼠标穿透
@@ -3116,7 +3107,6 @@ onMounted(async () => {
       setClickThroughMode(true)
     }
   } else {
-    setSharedTheme(store.ui.theme).catch(() => {})
     await publishFloatRuntimeState()
     floatRuntimeTimer = window.setInterval(publishFloatRuntimeState, 1000)
   }
@@ -3127,7 +3117,6 @@ onUnmounted(() => {
   window.clearInterval(refreshTimer)
   window.clearInterval(tickerTimer)
   window.clearInterval(diagnosticTimer)
-  window.clearInterval(floatThemeTimer)
   window.clearInterval(floatRuntimeTimer)
   window.clearTimeout(sidebarToggleFlashTimer)
   window.removeEventListener("resize", updateExtremeNarrowSidebar)
@@ -3140,16 +3129,6 @@ onUnmounted(() => {
   document.removeEventListener("mouseleave", handleFloatMouseUp)
   window.removeEventListener("keydown", handleHotkeyCapture, true)
 })
-
-async function syncFloatTheme() {
-  try {
-    const theme = await getSharedTheme()
-    if ((theme === "dark" || theme === "light") && theme !== store.ui.theme) {
-      store.setTheme(theme)
-    }
-  } catch {
-  }
-}
 
 async function initializeNativeRuntime() {
   const [backendPortResult, overlayUrlResult, logPathResult] = await Promise.allSettled([

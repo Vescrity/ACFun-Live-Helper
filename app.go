@@ -28,6 +28,7 @@ import (
 
 type App struct {
 	profile       profile
+	stateMu       sync.Mutex
 	ctx           context.Context
 	cancel        context.CancelFunc
 	backendServer *backend.Server
@@ -148,46 +149,12 @@ func (a *App) OpenLogFolder() error {
 	return exec.Command("xdg-open", folder).Start()
 }
 
-// ========== 共享业务逻辑：主题 & 悬浮窗状态 ==========
-
-func (a *App) SetSharedTheme(theme string) error {
-	value := "light"
-	if theme == "dark" {
-		value = "dark"
-	}
-	return os.WriteFile(filepath.Join(a.profile.dir, "theme"), []byte(value), 0o600)
-}
-
-func (a *App) GetSharedTheme() string {
-	data, err := os.ReadFile(filepath.Join(a.profile.dir, "theme"))
-	if err != nil {
-		return ""
-	}
-	value := strings.TrimSpace(string(data))
-	if value != "dark" && value != "light" {
-		return ""
-	}
-	return value
-}
-
 func (a *App) SetSharedFloatState(payload string) error {
 	return os.WriteFile(filepath.Join(a.profile.dir, "float-state.json"), []byte(payload), 0o600)
 }
 
 func (a *App) GetSharedFloatState() string {
 	data, err := os.ReadFile(filepath.Join(a.profile.dir, "float-state.json"))
-	if err != nil {
-		return ""
-	}
-	return string(data)
-}
-
-func (a *App) SetSharedState(payload string) error {
-	return os.WriteFile(filepath.Join(a.profile.dir, "state.json"), []byte(payload), 0o600)
-}
-
-func (a *App) GetSharedState() string {
-	data, err := os.ReadFile(filepath.Join(a.profile.dir, "state.json"))
 	if err != nil {
 		return ""
 	}

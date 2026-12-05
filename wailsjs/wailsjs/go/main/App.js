@@ -42,10 +42,6 @@ export function GetSharedFloatState() {
   return window['go']['main']['App']['GetSharedFloatState']();
 }
 
-export function GetSharedTheme() {
-  return window['go']['main']['App']['GetSharedTheme']();
-}
-
 export function GetSystemFonts() {
   return window['go']['main']['App']['GetSystemFonts']();
 }
@@ -100,10 +96,6 @@ export function SetMouseClickThroughHotkey(arg1, arg2) {
 
 export function SetSharedFloatState(arg1) {
   return window['go']['main']['App']['SetSharedFloatState'](arg1);
-}
-
-export function SetSharedTheme(arg1) {
-  return window['go']['main']['App']['SetSharedTheme'](arg1);
 }
 
 export function SetWindowSize(arg1, arg2) {
