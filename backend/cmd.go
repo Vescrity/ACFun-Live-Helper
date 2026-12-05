@@ -350,7 +350,12 @@ func (ac *acLive) startLive(v *fastjson.Value, reqID string) string {
 		ac.conn.debug("startLive() error: No streamName")
 		return fmt.Sprintf(respErrJSON, startLiveType, quote(reqID), invalidReqData, quote("Need streamName"))
 	}
-	liveID, err := opts.start(ac.ac, streamName)
+	cover, cleanup, err := ac.conn.server.prepareLiveCover(ac.conn.server.ctx, opts.cover)
+	if err != nil {
+		return fmt.Sprintf(respErrJSON, startLiveType, quote(reqID), reqHandleErr, quote(err.Error()))
+	}
+	defer cleanup()
+	liveID, err := opts.start(ac.ac, streamName, cover)
 	if err != nil {
 		ac.conn.debug("startLive() error: %v", err)
 		return fmt.Sprintf(respErrJSON, startLiveType, quote(reqID), reqHandleErr, quote(err.Error()))
@@ -362,14 +367,18 @@ func (ac *acLive) startLive(v *fastjson.Value, reqID string) string {
 // 更改直播间标题和封面
 func (ac *acLive) changeTitleAndCover(v *fastjson.Value, reqID string) string {
 	title := string(v.GetStringBytes("data", "title"))
-	coverFile := string(v.GetStringBytes("data", "coverFile"))
 	liveID := string(v.GetStringBytes("data", "liveID"))
 	if liveID == "" {
 		ac.conn.debug("changeTitleAndCover() error: No liveID")
 		return fmt.Sprintf(respErrJSON, changeTitleAndCoverType, quote(reqID), invalidReqData, quote("Need liveID"))
 	}
 
-	err := ac.ac.ChangeTitleAndCover(title, coverFile, liveID)
+	cover, cleanup, err := ac.conn.server.prepareLiveCover(ac.conn.server.ctx, readCoverSelection(v))
+	if err != nil {
+		return fmt.Sprintf(respErrJSON, changeTitleAndCoverType, quote(reqID), reqHandleErr, quote(err.Error()))
+	}
+	defer cleanup()
+	err = ac.ac.ChangeTitleAndCover(title, cover, liveID)
 	if err != nil {
 		ac.conn.debug("changeTitleAndCover() error: %v", err)
 		return fmt.Sprintf(respErrJSON, changeTitleAndCoverType, quote(reqID), reqHandleErr, quote(err.Error()))

@@ -10,7 +10,7 @@ import {
   normalizeWatchingUser,
 } from "@/services/acfunBackend"
 import { ttsService } from "@/services/ttsService"
-import { appendLog as appendNativeLog, readCoverFile, saveCoverImage, loadAppState, saveAppState } from "@/services/nativeBridge"
+import { appendLog as appendNativeLog, loadAppState, saveAppState } from "@/services/nativeBridge"
 import { profileStorageKey } from "@/services/profileStorage"
 import { decodeProfileState, encodeProfileState, ProfileStateWriter } from "@/services/profileState"
 
@@ -179,52 +179,6 @@ function formatLiveRecord(record, playback) {
 
 function liveJournalView(sequence = 0) {
   return { sequence, revision: 0, dayStartedAt: 0, todaySeconds: 0, error: "" }
-}
-
-function renderCroppedDataUrl(sourceDataUrl, crop) {
-  return new Promise((resolve) => {
-    if (!sourceDataUrl) {
-      resolve("")
-      return
-    }
-    const image = new Image()
-    image.onload = () => {
-      try {
-        const aspect = crop && crop.aspect === "16:9" ? 16 / 9 : 16 / 10
-        const canvas = document.createElement("canvas")
-        canvas.width = 1280
-        canvas.height = Math.round(canvas.width / aspect)
-        const context = canvas.getContext("2d")
-        if (!context) {
-          resolve("")
-          return
-        }
-        const imageWidth = image.naturalWidth
-        const imageHeight = image.naturalHeight
-        let baseWidth = imageWidth
-        let baseHeight = baseWidth / aspect
-        if (baseHeight > imageHeight) {
-          baseHeight = imageHeight
-          baseWidth = baseHeight * aspect
-        }
-        const zoom = Number(crop && crop.zoom) || 1
-        const x = Number(crop && crop.x) || 50
-        const y = Number(crop && crop.y) || 50
-        const sourceWidth = baseWidth / zoom
-        const sourceHeight = baseHeight / zoom
-        const sourceX = (imageWidth - sourceWidth) * (x / 100)
-        const sourceY = (imageHeight - sourceHeight) * (y / 100)
-        context.fillStyle = "#fffafa"
-        context.fillRect(0, 0, canvas.width, canvas.height)
-        context.drawImage(image, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, canvas.width, canvas.height)
-        resolve(canvas.toDataURL("image/png"))
-      } catch {
-        resolve("")
-      }
-    }
-    image.onerror = () => resolve("")
-    image.src = sourceDataUrl
-  })
 }
 
 function isNotLiveError(error) {
@@ -1248,55 +1202,25 @@ export const useLiveStore = defineStore("live", {
       }
       this.persist()
     },
-    clearCoverCrop(file) {
-      if (!file || !this.live.coverCrops || !this.live.coverCrops[file]) return
-      const next = { ...this.live.coverCrops }
-      delete next[file]
-      this.live.coverCrops = next
-      this.persist()
+    uploadCoverSelection() {
+      const coverFile = this.live.coverFile
+      const crop = this.live.coverCrops[coverFile]
+      return { coverFile, coverCrop: crop ? { ...crop } : undefined }
     },
-    async resolveUploadCover() {
-      const file = this.live.coverFile
-      if (!file) return ""
-
-      // 如果 coverFile 仍是 data URL（例如旧版 localStorage 残留），
-      // 先保存到后端换取文件路径，避免 startLive 传 data URL 过去导致出错。
-      if (/^data:/i.test(file)) {
-        const savedPath = await saveCoverImage(file)
-        if (savedPath) {
-          this.live.coverFile = savedPath
-          this.persist()
-          return savedPath
-        }
-      }
-
-      const crop = this.live.coverCrops && this.live.coverCrops[file]
-      if (!crop) return file
-      if (/\.gif(?:$|[?#])/i.test(file)) return file
-      const dataUrl = await readCoverFile(file)
-      if (!dataUrl) return file
-      const cropped = await renderCroppedDataUrl(dataUrl, crop)
-      if (!cropped) return file
-      const savedPath = await saveCoverImage(cropped)
-      return savedPath || file
-    },
-    async prepareLiveStart() {
-      const options = {
+    prepareLiveStart() {
+      return {
         title: this.live.title,
         portrait: false,
         panoramic: false,
         categoryID: Number(this.live.categoryId),
         subCategoryID: Number(this.live.subCategoryId),
+        ...this.uploadCoverSelection(),
       }
-      return { ...options, coverFile: await this.resolveUploadCover() }
     },
     async startLive() {
       const userId = String(this.userId || "")
       const streamName = this.live.streamName
-      const options = await this.prepareLiveStart()
-      if (String(this.userId) !== userId) {
-        throw new Error("账号已切换，请重新开播")
-      }
+      const options = this.prepareLiveStart()
       const data = await this.request(BackendTypes.START_LIVE, { ...options, streamName })
       const current = this.getLiveSession()
       if (current.userId !== userId) return
@@ -1409,7 +1333,7 @@ export const useLiveStore = defineStore("live", {
       if (!userId) throw new Error("请先登录 AcFun")
       this.obs.submittingStart = true
       try {
-        const options = this.obs.autoStartLive ? await this.prepareLiveStart() : undefined
+        const options = this.obs.autoStartLive ? this.prepareLiveStart() : undefined
         await this.saveObsSettings()
         if (this.userId !== userId) throw new Error("账号已切换，请重试")
         return await this.obsCommand(BackendTypes.OBS_START, 60_000, options)
@@ -1422,11 +1346,10 @@ export const useLiveStore = defineStore("live", {
       if (!liveId) {
         return
       }
-      const coverFile = await this.resolveUploadCover()
       await this.request(BackendTypes.CHANGE_TITLE_AND_COVER, {
         title: this.live.title,
-        coverFile,
         liveID: liveId,
+        ...this.uploadCoverSelection(),
       })
       this.persist()
       this.log("标题和封面已更新")

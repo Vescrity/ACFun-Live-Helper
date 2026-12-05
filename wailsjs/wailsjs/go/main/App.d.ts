@@ -26,6 +26,8 @@ export function GetSystemStats():Promise<main.SystemStatsResult>;
 
 export function GetTTSVoices():Promise<Array<main.TTSVoice>>;
 
+export function ImportCoverURL(arg1:string):Promise<string>;
+
 export function IsMiniMode():Promise<boolean>;
 
 export function LaunchMiniWindow():Promise<void>;
@@ -37,8 +39,6 @@ export function OpenExternalURL(arg1:string):Promise<void>;
 export function OpenLogFolder():Promise<void>;
 
 export function ReadCoverFile(arg1:string):Promise<string>;
-
-export function SaveCoverImage(arg1:string):Promise<string>;
 
 export function SetAlwaysOnTop(arg1:boolean):Promise<void>;
 

@@ -11,10 +11,10 @@ export function GetLogPath():Promise<string>;
 
 export function GetOverlayBaseUrl():Promise<string>;
 
+export function ImportCoverURL(arg1:string):Promise<string>;
+
 export function OpenCoverFile():Promise<string>;
 
 export function OpenLogFolder():Promise<void>;
 
 export function ReadCoverFile(arg1:string):Promise<string>;
-
-export function SaveCoverImage(arg1:string):Promise<string>;

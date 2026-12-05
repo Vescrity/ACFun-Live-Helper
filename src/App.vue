@@ -785,12 +785,12 @@
             :title="store.live.coverFile || '点击选择封面'"
             @click="openCoverEditor"
           >
-            <img v-if="coverPreviewSrc" :src="coverPreviewSrc" :style="cropTransformStyle(store.live.coverFile)" alt="当前封面" />
+            <img v-if="coverPreviewSrc" :src="coverPreviewSrc" :style="cropTransformStyle(store.live.coverFile)" alt="当前封面" @error="clearFailedCoverPreview" />
             <span class="cover-large-preview-hint"><Images :size="16" />点击编辑封面</span>
             <small v-if="isGifCover" class="cover-row-badge">GIF</small>
           </button>
           <div class="cover-panel-actions">
-            <button class="command" @click="openCover"><FolderOpen :size="16" /><span>上传</span></button>
+            <button class="command" :disabled="coverImportBusy" @click="openCover"><FolderOpen :size="16" /><span>选择图片</span></button>
             <button class="command" @click="openCoverEditor"><Images :size="16" /><span>编辑封面</span></button>
           </div>
         </div>
@@ -1494,7 +1494,7 @@
             <div
               class="cover-preview-frame modal-preview"
               :class="{ dragging: coverDragging, gif: isGifCover }"
-              :style="coverAspectStyle"
+              :style="coverEditorAspectStyle"
               @mousedown="startCoverDrag"
             >
               <img
@@ -1506,7 +1506,7 @@
                 alt="封面预览"
                 draggable="false"
                 @load="coverImageReady = true"
-                @error="coverImageReady = false"
+                @error="clearFailedCoverPreview"
               />
               <span v-if="isGifCover" class="cover-format-badge">GIF</span>
               <div v-if="!coverPreviewSrc" class="cover-empty">未选择封面</div>
@@ -1518,13 +1518,15 @@
                 <div class="segmented">
                   <button
                     type="button"
-                    :class="{ active: store.live.coverAspect === '16:10' }"
-                    @click="setCoverAspect('16:10')"
+                    :class="{ active: coverCrop.aspect === '16:10' }"
+                    :disabled="isGifCover"
+                    @click="coverCrop.aspect = '16:10'"
                   >16:10</button>
                   <button
                     type="button"
-                    :class="{ active: store.live.coverAspect === '16:9' }"
-                    @click="setCoverAspect('16:9')"
+                    :class="{ active: coverCrop.aspect === '16:9' }"
+                    :disabled="isGifCover"
+                    @click="coverCrop.aspect = '16:9'"
                   >16:9</button>
                 </div>
               </div>
@@ -1533,10 +1535,11 @@
                 <input v-model.number="coverCrop.zoom" type="range" min="1" max="3" step="0.05" :disabled="isGifCover || !coverPreviewSrc" />
               </label>
               <label class="block-label">
-                <span>封面路径或 URL</span>
+                <span>导入封面</span>
                 <div class="inline-input">
-                  <input v-model="store.live.coverFile" @change="handleCoverInput" placeholder="本地路径或 URL" />
-                  <button class="icon-button" title="选择文件" @click="openCover"><FolderOpen :size="16" /></button>
+                  <input v-model="coverImportURL" type="url" placeholder="公开的 HTTP(S) 图片地址" @keyup.enter="openCoverURL" />
+                  <button type="button" class="command" :disabled="coverImportBusy || !coverImportURL.trim()" @click="openCoverURL">导入链接</button>
+                  <button type="button" class="icon-button" :disabled="coverImportBusy" title="选择本地图片" @click="openCover"><FolderOpen :size="16" /></button>
                 </div>
               </label>
               <div v-if="store.live.coverHistory.length" class="cover-history">
@@ -1567,7 +1570,7 @@
               </div>
               <div class="modal-actions">
                 <button class="command" @click="closeCropModal">取消</button>
-                <button class="command primary" :disabled="!coverImageReady || isGifCover" @click="saveAndCloseCover">
+                <button class="command primary" :disabled="coverImportBusy || coverSaving || !coverImageReady || isGifCover" @click="saveAndCloseCover">
                   <Scissors :size="16" /><span>保存</span>
                 </button>
               </div>
@@ -1741,11 +1744,11 @@ import {
   broadcastOverlayStyle,
   downloadPlaybackToFile,
   getSystemFonts,
+  importCoverURL,
   openCoverFile,
   openExternalURL,
   openLogFolder,
   readCoverFile,
-  saveCoverImage,
   getSystemStats,
   getNetworkDelay,
   setAlwaysOnTop,
@@ -2199,13 +2202,11 @@ const coverCrop = reactive({
   x: 50,
   y: 50,
   zoom: 1,
-})
-const initialCrop = reactive({
-  x: 50,
-  y: 50,
-  zoom: 1,
   aspect: "16:10",
 })
+const coverImportURL = ref("")
+const coverImportBusy = ref(false)
+const coverSaving = ref(false)
 const cropModalOpen = ref(false)
 const cropModalRef = ref(null)
 const coverDragging = ref(false)
@@ -2260,21 +2261,24 @@ const appShellStyle = computed(() => ({
   "--ui-scale-fill": `${uiScalePercent.value - 50}%`,
 }))
 const isGifCover = computed(() => isGifFile(store.live.coverFile))
-const coverAspectRatio = computed(() => store.live.coverAspect === "16:9" ? 16 / 9 : 16 / 10)
-const coverAspectStyle = computed(() => ({ aspectRatio: String(coverAspectRatio.value) }))
+const coverFrameAspect = (aspect) => ({ aspectRatio: aspect === "16:9" ? "16 / 9" : "16 / 10" })
+const coverAspectStyle = computed(() => coverFrameAspect(store.live.coverCrops[store.live.coverFile]?.aspect || store.live.coverAspect))
+const coverEditorAspectStyle = computed(() => coverFrameAspect(coverCrop.aspect))
 const danmakuOverlayUrl = computed(() => overlayBaseUrl.value)
-const coverPreviewImageStyle = computed(() => ({
+const coverPreviewImageStyle = computed(() => isGifCover.value ? {} : ({
+  imageOrientation: "none",
   objectPosition: `${coverCrop.x}% ${coverCrop.y}%`,
   transform: `scale(${coverCrop.zoom})`,
   transformOrigin: `${coverCrop.x}% ${coverCrop.y}%`,
 }))
 function cropTransformStyle(file) {
   const crop = file && store.live.coverCrops ? store.live.coverCrops[file] : null
-  if (!crop) return null
-  const x = Number(crop.x) || 50
-  const y = Number(crop.y) || 50
+  if (!crop || isGifFile(file)) return null
+  const x = Number(crop.x ?? 50)
+  const y = Number(crop.y ?? 50)
   const zoom = Number(crop.zoom) || 1
   return {
+    imageOrientation: "none",
     objectPosition: `${x}% ${y}%`,
     transform: `scale(${zoom})`,
     transformOrigin: `${x}% ${y}%`,
@@ -3079,6 +3083,7 @@ async function initializeNativeRuntime() {
 }
 
 watch(() => store.live.coverFile, (file) => {
+  if (cropModalOpen.value) loadCoverDraft(file)
   updateCoverPreview(file)
 }, { immediate: true })
 
@@ -3141,16 +3146,32 @@ function doLogin() {
 }
 
 async function openCover() {
-  const file = await openCoverFile()
-  if (file) {
-    if (/^data:/i.test(file)) {
-      // WebUI 模式：浏览器返回的是 data URL，先保存到后端，拿到文件路径
-      const savedPath = await saveCoverImage(file)
-      store.setCoverFile(savedPath || file)
-    } else {
-      // Wails 模式：原生对话框直接返回文件路径
-      store.setCoverFile(file)
-    }
+  await chooseCover(openCoverFile)
+}
+
+async function openCoverURL() {
+  const url = coverImportURL.value.trim()
+  if (!url) return
+  await chooseCover(async () => {
+    const ref = await importCoverURL(url)
+    if (coverImportURL.value.trim() === url) coverImportURL.value = ""
+    return ref
+  })
+}
+
+async function chooseCover(getRef) {
+  if (coverImportBusy.value || coverSaving.value) return
+  coverImportBusy.value = true
+  try {
+    await run(async () => {
+      const ref = await getRef()
+      if (!ref) return
+      store.setCoverFile(ref)
+      await store.saveConfigToBackend()
+      showToast("封面已导入")
+    })
+  } finally {
+    coverImportBusy.value = false
   }
 }
 
@@ -3161,10 +3182,6 @@ function openLiveRoom() {
   }
   const url = `https://live.acfun.cn/live/${store.userId}`
   run(() => openExternalURL(url), "已打开网页直播间")
-}
-
-function handleCoverInput() {
-  store.setCoverFile(store.live.coverFile)
 }
 
 function selectCoverHistory(file) {
@@ -3188,37 +3205,18 @@ function removeCoverHistory(file) {
   }
 }
 
-function setCoverAspect(value) {
-  if (value !== "16:9" && value !== "16:10") {
-    return
-  }
-  store.live.coverAspect = value
-  store.persist()
+function loadCoverDraft(file) {
+  const saved = store.live.coverCrops[file]
+  Object.assign(coverCrop, {
+    x: Number(saved?.x ?? 50),
+    y: Number(saved?.y ?? 50),
+    zoom: Number(saved?.zoom ?? 1),
+    aspect: saved?.aspect || store.live.coverAspect,
+  })
 }
 
 function openCoverEditor() {
-  if (!store.live.coverFile && !coverPreviewSrc.value) {
-    openCover()
-    return
-  }
-  const saved = store.live.coverCrops && store.live.coverCrops[store.live.coverFile]
-  if (saved) {
-    coverCrop.x = Number(saved.x) || 50
-    coverCrop.y = Number(saved.y) || 50
-    coverCrop.zoom = Number(saved.zoom) || 1
-    if (saved.aspect && saved.aspect !== store.live.coverAspect) {
-      store.live.coverAspect = saved.aspect
-      store.persist()
-    }
-  } else {
-    coverCrop.x = 50
-    coverCrop.y = 50
-    coverCrop.zoom = 1
-  }
-  initialCrop.x = coverCrop.x
-  initialCrop.y = coverCrop.y
-  initialCrop.zoom = coverCrop.zoom
-  initialCrop.aspect = store.live.coverAspect
+  loadCoverDraft(store.live.coverFile)
   cropModalOpen.value = true
 }
 
@@ -3284,18 +3282,19 @@ async function coverPreviewSource(file) {
   if (!text) {
     return ""
   }
-  if (/^(https?:|data:|blob:)/i.test(text)) {
-    return text
-  }
   try {
-    const dataUrl = await readCoverFile(text)
-    if (dataUrl) {
-      return dataUrl
-    }
+    return await readCoverFile(text)
   } catch (error) {
     store.log(`封面预览读取失败：${error.message || error}`)
+    return ""
   }
-  return filePathToUrl(text)
+}
+
+function clearFailedCoverPreview(event) {
+  if (event.target.getAttribute("src") === coverPreviewSrc.value) {
+    coverImageReady.value = false
+    coverPreviewSrc.value = ""
+  }
 }
 
 const coverThumbCache = reactive({})
@@ -3305,10 +3304,6 @@ async function ensureCoverThumb(file) {
     return
   }
   coverThumbCache[file] = ""
-  if (/^(https?:|data:|blob:)/i.test(file)) {
-    coverThumbCache[file] = file
-    return
-  }
   try {
     const dataUrl = await readCoverFile(file)
     coverThumbCache[file] = dataUrl || ""
@@ -3330,57 +3325,29 @@ function isGifFile(file) {
   return /\.gif(?:$|[?#])/i.test(String(file || ""))
 }
 
-function filePathToUrl(file) {
-  const normalized = String(file || "").replace(/\\/g, "/").replace(/^\/+/, "")
-  if (!normalized) {
-    return ""
-  }
-  return `file:///${normalized.split("/").map((part) => encodeURIComponent(part)).join("/")}`
-}
-
 function coverName(file) {
   const text = String(file || "")
   const clean = text.split(/[\\/]/).filter(Boolean).pop() || text
   return clean.length > 24 ? `${clean.slice(0, 10)}...${clean.slice(-10)}` : clean
 }
 
-function isCropDefault() {
-  return coverCrop.x === 50 && coverCrop.y === 50 && coverCrop.zoom === 1
-}
-
-function isCropUnchanged() {
-  return (
-    coverCrop.x === initialCrop.x &&
-    coverCrop.y === initialCrop.y &&
-    coverCrop.zoom === initialCrop.zoom &&
-    store.live.coverAspect === initialCrop.aspect
-  )
-}
-
 async function saveCroppedCover() {
+  if (coverSaving.value || coverImportBusy.value) return false
   let ok = false
-  await run(async () => {
-    if (isGifCover.value) {
-      throw new Error("GIF 封面将按原图上传")
-    }
-    const file = store.live.coverFile
-    if (!file) {
-      throw new Error("未选择封面")
-    }
-    if (isCropUnchanged()) {
-      // user didn't move anything since opening — no-op
-    } else if (isCropDefault() && store.live.coverAspect === "16:10") {
-      store.clearCoverCrop(file)
-    } else {
-      store.setCoverCrop(file, {
-        x: coverCrop.x,
-        y: coverCrop.y,
-        zoom: coverCrop.zoom,
-        aspect: store.live.coverAspect,
-      })
-    }
-    ok = true
-  }, "封面已保存")
+  coverSaving.value = true
+  try {
+    await run(async () => {
+      if (isGifCover.value) throw new Error("GIF 封面将按原图上传")
+      const file = store.live.coverFile
+      if (!file || !coverImageReady.value) throw new Error("未选择可用的封面")
+      store.live.coverAspect = coverCrop.aspect
+      store.setCoverCrop(file, { ...coverCrop })
+      await store.saveConfigToBackend()
+      ok = true
+    }, "封面裁剪设置已保存")
+  } finally {
+    coverSaving.value = false
+  }
   return ok
 }
 

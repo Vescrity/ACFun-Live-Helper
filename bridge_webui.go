@@ -17,6 +17,17 @@ func isLocalWebUIRequest(r *http.Request) bool {
 	return err == nil && (host == "127.0.0.1" || host == "localhost")
 }
 
+func isLocalWebUIOrigin(r *http.Request) bool {
+	if !isLocalWebUIRequest(r) {
+		return false
+	}
+	if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+r.Host {
+		return false
+	}
+	site := r.Header.Get("Sec-Fetch-Site")
+	return site == "" || site == "none" || site == "same-origin"
+}
+
 func registerWebUIHandlers(mux *http.ServeMux, app *App) func() {
 	mux.HandleFunc("/api/profile", jsonHandler(func() any { return app.GetProfileName() }))
 	mux.HandleFunc("/api/stats", jsonHandler(func() any { return app.GetSystemStats() }))
@@ -105,25 +116,7 @@ func registerWebUIHandlers(mux *http.ServeMux, app *App) func() {
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	mux.HandleFunc("/api/cover/save", methodHandler("POST", func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		path, err := app.SaveCoverImage(string(body))
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		writeJSON(w, map[string]string{"path": path})
-	}))
-
-	mux.HandleFunc("/api/cover/read", methodHandler("GET", func(w http.ResponseWriter, r *http.Request) {
-		filePath := r.URL.Query().Get("path")
-		dataURL, err := app.ReadCoverFile(filePath)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		writeJSON(w, map[string]string{"dataUrl": dataURL})
-	}))
+	registerWebCover(mux, app)
 	return closePlayback
 }
 

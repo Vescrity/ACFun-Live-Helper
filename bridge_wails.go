@@ -89,11 +89,11 @@ func (a *App) IsMiniMode() bool {
 // ========== Wails 文件选择框 ==========
 
 func (a *App) OpenCoverFile() (string, error) {
-	if a.ctx == nil {
-		return "", errors.New("application is not ready")
+	if a.ctx == nil || a.isMini {
+		return "", errors.New("请从主窗口选择封面")
 	}
 
-	return wailsRuntime.OpenFileDialog(a.ctx, wailsRuntime.OpenDialogOptions{
+	path, err := wailsRuntime.OpenFileDialog(a.ctx, wailsRuntime.OpenDialogOptions{
 		Title: "选择直播封面",
 		Filters: []wailsRuntime.FileFilter{
 			{
@@ -102,6 +102,10 @@ func (a *App) OpenCoverFile() (string, error) {
 			},
 		},
 	})
+	if err != nil || path == "" {
+		return "", err
+	}
+	return a.importSelectedCover(path)
 }
 
 // ========== Wails 录播下载（弹出保存对话框） ==========

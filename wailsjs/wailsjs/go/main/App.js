@@ -50,6 +50,10 @@ export function GetTTSVoices() {
   return window['go']['main']['App']['GetTTSVoices']();
 }
 
+export function ImportCoverURL(arg1) {
+  return window['go']['main']['App']['ImportCoverURL'](arg1);
+}
+
 export function IsMiniMode() {
   return window['go']['main']['App']['IsMiniMode']();
 }
@@ -72,10 +76,6 @@ export function OpenLogFolder() {
 
 export function ReadCoverFile(arg1) {
   return window['go']['main']['App']['ReadCoverFile'](arg1);
-}
-
-export function SaveCoverImage(arg1) {
-  return window['go']['main']['App']['SaveCoverImage'](arg1);
 }
 
 export function SetAlwaysOnTop(arg1) {

@@ -22,6 +22,10 @@ export function GetOverlayBaseUrl() {
   return window['go']['main']['App']['GetOverlayBaseUrl']();
 }
 
+export function ImportCoverURL(arg1) {
+  return window['go']['main']['App']['ImportCoverURL'](arg1);
+}
+
 export function OpenCoverFile() {
   return window['go']['main']['App']['OpenCoverFile']();
 }
@@ -32,8 +36,4 @@ export function OpenLogFolder() {
 
 export function ReadCoverFile(arg1) {
   return window['go']['main']['App']['ReadCoverFile'](arg1);
-}
-
-export function SaveCoverImage(arg1) {
-  return window['go']['main']['App']['SaveCoverImage'](arg1);
 }
