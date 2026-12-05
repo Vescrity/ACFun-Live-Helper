@@ -14,7 +14,8 @@
     "wails:build:win": "wails build -platform windows/amd64 -tags wails",
     "build:webui": "go build -o build/bin/aclivehelper-webui .",
     "dev:webui": "go run .",
-    "test:backend-client": "node test/acfunBackend.test.mjs"
+    "test:backend-client": "node test/acfunBackend.test.mjs",
+    "test:live-session": "node --test test/liveSession.test.mjs"
   },
   "dependencies": {
     "@lucide/vue": "^1.16.0",

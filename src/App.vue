@@ -664,7 +664,7 @@
             <span>{{ store.live.isLive ? "开播中" : "待开播" }} · LiveID {{ store.live.liveId || store.room.liveId || "-" }}</span>
           </div>
           <div class="live-summary">
-            <div><span>状态</span><strong>{{ store.live.isLive ? "开播中" : "未开播" }}</strong></div>
+            <div><span>状态</span><strong>{{ store.live.statusPending ? "待确认" : store.live.isLive ? "开播中" : "未开播" }}</strong></div>
             <div><span>在线</span><strong>{{ store.room.onlineCount }}</strong></div>
             <div><span>弹幕</span><strong>{{ store.room.danmakuList.length }}</strong></div>
             <div><span>OBS</span><strong>{{ obsStatusText }}</strong></div>
@@ -859,7 +859,7 @@
             </button>
           </div>
           <div class="metrics">
-            <div><strong>{{ store.room.isLive ? "开播中" : "未开播" }}</strong><span>状态</span></div>
+            <div><strong>{{ store.live.statusPending ? "待确认" : store.room.isLive ? "开播中" : "未开播" }}</strong><span>状态</span></div>
             <div><strong>{{ store.room.liveId || "-" }}</strong><span>LiveID</span></div>
             <div><strong>{{ store.room.onlineCount }}</strong><span>在线</span></div>
             <div><strong>{{ store.room.danmakuList.length }}</strong><span>弹幕</span></div>
