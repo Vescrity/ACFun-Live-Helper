@@ -52,6 +52,8 @@ const (
 	getGiftListType
 	getUserInfoType
 	getLiveCutInfoType
+	getLiveJournalType
+	deleteLiveRecordType
 )
 
 // 动态 / 礼物统计类型

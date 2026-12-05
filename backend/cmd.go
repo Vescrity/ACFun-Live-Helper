@@ -71,7 +71,6 @@ func isTransientErrorResp(resp string) bool {
 var cmdDispatch = map[int]func(*acLive, *fastjson.Value, string) string{
 	getWatchingListType:     (*acLive).getWatchingList,
 	getBillboardType:        (*acLive).getBillboard,
-	getSummaryType:          (*acLive).getSummary,
 	getLuckListType:         (*acLive).getLuckList,
 	getPlaybackType:         (*acLive).getPlayback,
 	getAllGiftListType:      (*acLive).getAllGiftList,

@@ -37,6 +37,9 @@ func (s *Server) refreshRoom(account *session) {
 	outputID := s.obsOutputID()
 	info, err := account.client.GetUserLiveInfo(account.uid)
 	s.applyRoomObservation(account, info, err, outputID)
+	if account.ctx.Err() == nil && account.roomErr != nil {
+		s.scheduleSummary(account)
+	}
 }
 
 func (s *Server) obsOutputID() uint64 {
@@ -60,21 +63,31 @@ func (s *Server) applyRoomObservation(account *session, info *acfundanmu.UserLiv
 	}
 	if info.LiveID != "" && info.LiveID == account.lastEndedLiveID {
 		// AcFun may briefly return an ended broadcast after a successful stop.
+		s.scheduleSummary(account)
 		return
 	}
-	s.confirmRoom(account, info, outputID)
+	s.confirmRoom(account, info, outputID, nil)
 }
 
-func (s *Server) confirmRoom(account *session, info *acfundanmu.UserLiveInfo, outputID uint64) {
+func (s *Server) confirmRoom(account *session, info *acfundanmu.UserLiveInfo, outputID uint64, stop *acfundanmu.StopPushInfo) {
 	if s.session != account || account.ctx.Err() != nil {
 		return
 	}
-	if old := account.room; old != nil && old.LiveID != "" && old.LiveID != info.LiveID {
-		account.lastEndedLiveID = old.LiveID
+	var previous string
+	if old := account.room; old != nil {
+		previous = old.LiveID
+	}
+	if !s.journal.observe(account.uid, previous, info, stop, time.Now()) {
+		s.scheduleSummary(account)
+		return
+	}
+	if previous != "" && previous != info.LiveID {
+		account.lastEndedLiveID = previous
 	}
 	account.room, account.roomErr = info, nil
 	s.view.observe(account, info.LiveID, info.OnlineCount)
 	s.reconcileDanmu(account, info.LiveID, false)
+	s.scheduleSummary(account)
 	if s.obs == nil {
 		return
 	}
@@ -88,7 +101,7 @@ func (s *Server) confirmRoom(account *session, info *acfundanmu.UserLiveInfo, ou
 	}
 }
 
-func (s *Server) observeBroadcastReply(account *session, kind int, requestedID string, outputID uint64, response string) {
+func (s *Server) observeBroadcastReply(account *session, kind int, requestedID, title string, outputID uint64, response string) {
 	var p fastjson.Parser
 	message, err := p.Parse(response)
 	if err != nil || message.GetInt("result") != 1 || account.ctx.Err() != nil {
@@ -100,7 +113,11 @@ func (s *Server) observeBroadcastReply(account *session, kind int, requestedID s
 		}
 		if requestedID != "" && (account.room == nil || account.room.LiveID == requestedID) {
 			account.lastEndedLiveID = requestedID
-			s.confirmRoom(account, &acfundanmu.UserLiveInfo{}, outputID)
+			stop := acfundanmu.StopPushInfo{
+				Duration:  message.GetInt64("data", "duration"),
+				EndReason: string(message.GetStringBytes("data", "endReason")),
+			}
+			s.confirmRoom(account, &acfundanmu.UserLiveInfo{}, outputID, &stop)
 		}
 		return
 	}
@@ -108,7 +125,7 @@ func (s *Server) observeBroadcastReply(account *session, kind int, requestedID s
 		if s.obs != nil {
 			s.obs.cancelAutoStart("已手动开播")
 		}
-		s.confirmRoom(account, &acfundanmu.UserLiveInfo{LiveID: liveID}, outputID)
+		s.confirmRoom(account, &acfundanmu.UserLiveInfo{LiveID: liveID, Title: title}, outputID, nil)
 	}
 }
 

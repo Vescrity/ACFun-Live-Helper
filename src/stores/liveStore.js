@@ -17,8 +17,6 @@ import { decodeProfileState, encodeProfileState, ProfileStateWriter } from "@/se
 const profileWriters = new WeakMap()
 const pendingProfileSaves = new WeakSet()
 const obsPasswordSaves = new WeakMap()
-let liveTimelineSampler = null
-const LIVE_TIMELINE_SAMPLE_INTERVAL_MS = 60000
 
 function loadSavedState() {
   try {
@@ -161,60 +159,26 @@ function wait(milliseconds) {
   })
 }
 
-function summaryRecord(summary, live, endedAtMs) {
+function formatElapsedSeconds(seconds) {
+  const hours = Math.floor(seconds / 3600)
+  const minutes = Math.floor((seconds % 3600) / 60)
+  const remainder = seconds % 60
+  return [hours, minutes, remainder].map((part) => String(part).padStart(2, "0")).join(":")
+}
+
+function formatLiveRecord(record, playback) {
   return {
-    id: summary.liveId || `${Date.now()}`,
-    liveId: summary.liveId || "",
-    title: live.title || "",
-    coverFile: live.coverFile || "",
-    endedAt: summary.endedAt || new Date().toLocaleString(),
-    endedAtMs,
-    endReason: summary.endReason || "",
-    duration: summary.duration || "00:00:00",
-    watchCount: summary.watchCount || 0,
-    likeCount: summary.likeCount || 0,
-    danmakuCount: summary.danmakuCount || 0,
-    diamond: summary.diamond || 0,
-    gift: summary.gift || 0,
-    banana: summary.banana || 0,
-    timeline: Array.isArray(summary.timeline) ? summary.timeline : [],
+    ...record,
+    endedAt: new Date(record.endedAtMs).toLocaleString(),
+    duration: formatElapsedSeconds(Math.max(0, Math.floor(record.durationMs / 1000))),
+    watchCount: record.watchCount || "—",
+    likeCount: record.likeCount || "—",
+    playback,
   }
 }
 
-function emptyLiveSummary() {
-  return {
-    liveId: "",
-    endReason: "",
-    endedAt: "",
-    diamond: 0,
-    gift: 0,
-    banana: 0,
-    watchCount: 0,
-    likeCount: 0,
-    danmakuCount: 0,
-    duration: "00:00:00",
-    timeline: [],
-  }
-}
-
-function normalizeLiveSummary(summary = {}) {
-  const base = emptyLiveSummary()
-  if (!summary || typeof summary !== "object") {
-    return base
-  }
-  return {
-    liveId: String(summary.liveId || ""),
-    endReason: String(summary.endReason || ""),
-    endedAt: String(summary.endedAt || ""),
-    diamond: Number(summary.diamond || 0),
-    gift: Number(summary.gift || 0),
-    banana: Number(summary.banana || 0),
-    watchCount: Number(summary.watchCount || 0),
-    likeCount: Number(summary.likeCount || 0),
-    danmakuCount: Number(summary.danmakuCount || 0),
-    duration: summary.duration || base.duration,
-    timeline: Array.isArray(summary.timeline) ? summary.timeline : [],
-  }
+function liveJournalView(sequence = 0) {
+  return { sequence, revision: 0, dayStartedAt: 0, todaySeconds: 0, error: "" }
 }
 
 function renderCroppedDataUrl(sourceDataUrl, crop) {
@@ -263,135 +227,6 @@ function renderCroppedDataUrl(sourceDataUrl, crop) {
   })
 }
 
-// 把 saved 中的直播历史规范化为 { [userId]: Record[] } 形式。
-// 兼容老格式 saved.liveHistory（全局数组）：把它迁移到当前 saved.userId 名下。
-function loadLiveHistoryByUser(saved) {
-  const raw = saved.liveHistoryByUser
-  const byUser = raw && typeof raw === "object" && !Array.isArray(raw) ? { ...raw } : {}
-  Object.keys(byUser).forEach((uid) => {
-    byUser[uid] = normalizeLiveHistoryRecords(byUser[uid])
-  })
-  if (Array.isArray(saved.liveHistory) && saved.liveHistory.length) {
-    const oldUid = String(saved.userId || "")
-    if (oldUid && !byUser[oldUid]) {
-      byUser[oldUid] = normalizeLiveHistoryRecords(saved.liveHistory)
-    }
-  }
-  return byUser
-}
-
-function normalizeLiveHistoryRecords(records) {
-  if (!Array.isArray(records)) {
-    return []
-  }
-  return records
-    .filter((item) => !isDemoLiveHistoryRecord(item))
-    .slice(0, 100)
-    .map((item) => {
-      // playback 是 GET_PLAYBACK 返回的带签名 URL，可能在一段时间后失效，
-      // 仅作为内存缓存使用，持久化时剔除掉，下次点击"回放"时重新拉取。
-      if (item && Object.prototype.hasOwnProperty.call(item, "playback")) {
-        const { playback, ...rest } = item
-        void playback
-        return rest
-      }
-      return item
-    })
-}
-
-function isDemoLiveHistoryRecord(record) {
-  return record?.liveId === "demo-live-history-chart" || record?.title === "测试直播曲线数据"
-}
-
-function localDateKey(timestamp = Date.now()) {
-  const date = new Date(timestamp)
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, "0")
-  const day = String(date.getDate()).padStart(2, "0")
-  return `${year}-${month}-${day}`
-}
-
-function localDayStartTimestamp(timestamp = Date.now()) {
-  const date = new Date(timestamp)
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()
-}
-
-function nextLocalDayStartTimestamp(timestamp = Date.now()) {
-  const date = new Date(timestamp)
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime()
-}
-
-function normalizeLiveDailyStatsByUser(raw) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return {}
-  }
-  return Object.entries(raw).reduce((result, [uid, stats]) => {
-    if (!stats || typeof stats !== "object" || Array.isArray(stats)) {
-      return result
-    }
-    const normalized = Object.entries(stats).reduce((days, [dateKey, value]) => {
-      const source = value && typeof value === "object" ? value.durationSeconds : value
-      const durationSeconds = Math.max(0, Math.floor(Number(source) || 0))
-      if (durationSeconds > 0) {
-        days[dateKey] = { durationSeconds }
-      }
-      return days
-    }, {})
-    if (Object.keys(normalized).length) {
-      result[String(uid)] = normalized
-    }
-    return result
-  }, {})
-}
-
-function normalizeLiveTimerByUser(raw) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return {}
-  }
-  return Object.entries(raw).reduce((result, [uid, value]) => {
-    const startedAt = Math.floor(Number(value?.startedAt) || 0)
-    if (startedAt > 0) {
-      const lastSeenAt = Math.max(startedAt, Math.floor(Number(value?.lastSeenAt) || startedAt))
-      result[String(uid)] = {
-        liveId: String(value?.liveId || ""),
-        startedAt,
-        lastSeenAt,
-      }
-    }
-    return result
-  }, {})
-}
-
-function addLiveDurationByDate(statsByUser, uid, startedAt, endedAt) {
-  const userId = String(uid || "")
-  const start = Math.floor(Number(startedAt) || 0)
-  const end = Math.floor(Number(endedAt) || 0)
-  if (!userId || start <= 0 || end <= start) {
-    return statsByUser
-  }
-  const nextByUser = { ...statsByUser }
-  const userStats = { ...(nextByUser[userId] || {}) }
-  let cursor = start
-  while (cursor < end) {
-    const dateKey = localDateKey(cursor)
-    const dayEnd = nextLocalDayStartTimestamp(cursor)
-    const segmentEnd = Math.min(end, dayEnd > cursor ? dayEnd : end)
-    const seconds = Math.floor((segmentEnd - cursor) / 1000)
-    if (seconds > 0) {
-      const old = userStats[dateKey] || {}
-      userStats[dateKey] = {
-        durationSeconds: Math.max(0, Math.floor(Number(old.durationSeconds) || 0)) + seconds,
-      }
-    }
-    if (segmentEnd <= cursor) {
-      break
-    }
-    cursor = segmentEnd
-  }
-  nextByUser[userId] = userStats
-  return nextByUser
-}
-
 function isNotLiveError(error) {
   return /未开播|已关播|380023|129004/i.test(formatError(error))
 }
@@ -428,14 +263,6 @@ function defaultState() {
   const savedUi = saved.ui || {}
   const savedGiftStats = saved.giftStats || {}
   const savedProfile = saved.userProfile || {}
-  const liveHistoryByUser = loadLiveHistoryByUser(saved)
-  const liveDailyStatsByUser = normalizeLiveDailyStatsByUser(saved.liveDailyStatsByUser)
-  const liveTimerByUser = normalizeLiveTimerByUser(saved.liveTimerByUser)
-  const currentUid = String(saved.userId || "")
-  const savedLiveHistory = currentUid && Array.isArray(liveHistoryByUser[currentUid])
-    ? liveHistoryByUser[currentUid]
-    : []
-  const savedSummary = normalizeLiveSummary(saved.liveSummary)
   return {
     backendUrl: "",
     connected: false,
@@ -472,7 +299,6 @@ function defaultState() {
       blockList: saved.blockList || [],
       todayFansAdded: 0,
       liveStartTime: 0,
-      accumulatedTime: 0,
       ticker: 0,
     },
     live: {
@@ -513,14 +339,8 @@ function defaultState() {
       submittingStart: false,
       lastError: "",
     },
-    summary: liveTimerByUser[currentUid]?.startedAt ? savedSummary : emptyLiveSummary(),
-    liveSummaryByUser: {},
-    // 当前登录用户的直播历史视图。真正的多账号存档在 liveHistoryByUser 里，
-    // persist() 会把 liveHistory 同步写回 liveHistoryByUser[当前 userId]。
-    liveHistory: savedLiveHistory.slice(0, 100),
-    liveHistoryByUser,
-    liveDailyStatsByUser,
-    liveTimerByUser,
+    liveHistory: [],
+    journal: liveJournalView(),
     overlay: {
       width: savedOverlay.width || 420,
       height: savedOverlay.height || 720,
@@ -572,28 +392,12 @@ export const useLiveStore = defineStore("live", {
   getters: {
     isLoggedIn: (state) => Boolean(state.userId),
     currentSubCategories: (state) => state.live.subCategories.filter((item) => item.categoryID === state.live.categoryId),
-    liveDurationSeconds: (state) => {
-      const _ = state.room.ticker
-      const uid = String(state.userId || "")
-      if (!uid) {
-        return 0
-      }
-      const todayKey = localDateKey()
-      const stats = state.liveDailyStatsByUser?.[uid]?.[todayKey]
-      const baseSeconds = Math.max(0, Math.floor(Number(stats?.durationSeconds) || 0))
-      if ((!state.live.isLive && !state.room.isLive) || !state.room.liveStartTime) {
-        return baseSeconds
-      }
-      const activeStart = Math.max(state.room.liveStartTime, localDayStartTimestamp())
-      const activeSeconds = Math.floor((Date.now() - activeStart) / 1000)
-      return baseSeconds + Math.max(0, activeSeconds)
-    },
+    summary: (state) => state.live.isLive || state.room.liveStartTime ? {} : (state.liveHistory[0] || {}),
     formattedLiveDuration() {
-      const totalSeconds = this.liveDurationSeconds
-      const hours = Math.floor(totalSeconds / 3600)
-      const minutes = Math.floor((totalSeconds % 3600) / 60)
-      const seconds = totalSeconds % 60
-      return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+      const _ = this.room.ticker
+      const activeStart = Math.max(this.room.liveStartTime, this.journal.dayStartedAt)
+      const activeSeconds = this.room.liveStartTime ? Math.max(0, Math.floor((Date.now() - activeStart) / 1000)) : 0
+      return formatElapsedSeconds(this.journal.todaySeconds + activeSeconds)
     },
   },
   actions: {
@@ -607,23 +411,6 @@ export const useLiveStore = defineStore("live", {
       })
     },
     sharedProfileSnapshot() {
-      const uid = String(this.userId || "")
-      const byUserSnapshot = { ...this.liveHistoryByUser }
-      const liveSummaryByUser = { ...this.liveSummaryByUser }
-      if (uid) {
-        byUserSnapshot[uid] = normalizeLiveHistoryRecords(this.liveHistory)
-        if (this.live.isLive || this.room.isLive) {
-          liveSummaryByUser[uid] = normalizeLiveSummary(this.summary)
-        } else if (!this.liveTimerByUser[uid]?.startedAt) {
-          delete liveSummaryByUser[uid]
-        }
-      }
-      this.liveHistoryByUser = byUserSnapshot
-      this.liveSummaryByUser = liveSummaryByUser
-      const liveDailyStatsByUser = normalizeLiveDailyStatsByUser(this.liveDailyStatsByUser)
-      const liveTimerByUser = normalizeLiveTimerByUser(this.liveTimerByUser)
-      this.liveDailyStatsByUser = liveDailyStatsByUser
-      this.liveTimerByUser = liveTimerByUser
       return encodeProfileState({
         blockList: this.room.blockList,
         liveTitle: this.live.title,
@@ -633,10 +420,6 @@ export const useLiveStore = defineStore("live", {
         coverAspect: this.live.coverAspect,
         categoryId: this.live.categoryId,
         subCategoryId: this.live.subCategoryId,
-        liveHistoryByUser: byUserSnapshot,
-        liveDailyStatsByUser,
-        liveTimerByUser,
-        liveSummaryByUser,
         giftStats: {
           dateRangeStart: this.giftStats.dateRangeStart,
           dateRangeEnd: this.giftStats.dateRangeEnd,
@@ -699,16 +482,10 @@ export const useLiveStore = defineStore("live", {
         if (backendState.coverAspect !== undefined) this.live.coverAspect = backendState.coverAspect
         if (backendState.categoryId !== undefined) this.live.categoryId = backendState.categoryId
         if (backendState.subCategoryId !== undefined) this.live.subCategoryId = backendState.subCategoryId
-        this.liveHistoryByUser = loadLiveHistoryByUser(backendState)
-        this.liveDailyStatsByUser = normalizeLiveDailyStatsByUser(backendState.liveDailyStatsByUser)
-        this.liveTimerByUser = normalizeLiveTimerByUser(backendState.liveTimerByUser)
-        this.liveSummaryByUser = backendState.liveSummaryByUser || {}
-        this.summary = normalizeLiveSummary(this.liveSummaryByUser[this.userId])
         if (backendState.giftStats !== undefined) Object.assign(this.giftStats, backendState.giftStats)
         if (backendState.overlay !== undefined) Object.assign(this.overlay, backendState.overlay)
         if (backendState.obs !== undefined) Object.assign(this.obs, backendState.obs)
         if (backendState.tts !== undefined) Object.assign(this.tts, backendState.tts)
-        this.loadHistoryForCurrentUser()
         profileWriters.set(this, new ProfileStateWriter(this.sharedProfileSnapshot()))
         this.profileSaveError = ""
         return true
@@ -729,151 +506,6 @@ export const useLiveStore = defineStore("live", {
       this.ui.guardianClubVisible = !this.ui.guardianClubVisible
       this.persist()
     },
-    // 把 liveHistoryByUser[当前 userId] 加载到 this.liveHistory（账号切换时调用）
-    loadHistoryForCurrentUser() {
-      const uid = String(this.userId || "")
-      if (!uid) {
-        this.liveHistory = []
-        return
-      }
-      const arr = this.liveHistoryByUser[uid]
-      this.liveHistory = normalizeLiveHistoryRecords(arr)
-    },
-    // 把当前 liveHistory 视图保存回 liveHistoryByUser[当前 userId]（账号切换前调用）
-    saveHistoryForCurrentUser() {
-      const uid = String(this.userId || "")
-      if (!uid) {
-        return
-      }
-      this.liveHistoryByUser = {
-        ...this.liveHistoryByUser,
-        [uid]: normalizeLiveHistoryRecords(this.liveHistory),
-      }
-    },
-    ensureLiveSummary(liveId) {
-      const liveIdText = String(liveId || this.live.liveId || this.room.liveId || this.summary.liveId || "")
-      if (!liveIdText) {
-        return
-      }
-      if (this.summary.liveId !== liveIdText) {
-        this.summary = { ...emptyLiveSummary(), liveId: liveIdText }
-      }
-      if (!Array.isArray(this.summary.timeline)) {
-        this.summary.timeline = []
-      }
-    },
-    startLiveTimelineSampler() {
-      if (liveTimelineSampler) {
-        return
-      }
-      liveTimelineSampler = window.setInterval(() => {
-        if (!this.live.isLive && !this.room.isLive) {
-          this.stopLiveTimelineSampler()
-          return
-        }
-        this.loadRoom()
-          .catch((error) => {
-            this.log(`直播曲线采样失败：${formatError(error)}`)
-          })
-          .finally(() => {
-            this.pushLiveTimelinePoint()
-            this.syncLiveTimelineToHistory()
-            this.persist()
-          })
-      }, LIVE_TIMELINE_SAMPLE_INTERVAL_MS)
-    },
-    stopLiveTimelineSampler() {
-      if (!liveTimelineSampler) {
-        return
-      }
-      window.clearInterval(liveTimelineSampler)
-      liveTimelineSampler = null
-    },
-    startLiveTimer(liveId, timestamp = Date.now()) {
-      const uid = String(this.userId || "")
-      if (!uid) {
-        return
-      }
-      const liveIdText = String(liveId || "")
-      this.ensureLiveSummary(liveIdText)
-      this.startLiveTimelineSampler()
-      const old = this.liveTimerByUser[uid]
-      if (old?.startedAt && (!old.liveId || old.liveId === liveIdText)) {
-        const startedAt = Math.floor(Number(old.startedAt) || timestamp)
-        this.room.liveStartTime = startedAt
-        this.liveTimerByUser = {
-          ...this.liveTimerByUser,
-          [uid]: {
-            liveId: liveIdText || old.liveId || "",
-            startedAt,
-            lastSeenAt: Math.max(startedAt, Math.floor(timestamp)),
-          },
-        }
-        return
-      }
-      if (old?.startedAt) {
-        this.finishLiveTimer(Math.floor(Number(old.lastSeenAt) || timestamp), true)
-      }
-      this.room.liveStartTime = timestamp
-      this.liveTimerByUser = {
-        ...this.liveTimerByUser,
-        [uid]: {
-          liveId: liveIdText,
-          startedAt: timestamp,
-          lastSeenAt: timestamp,
-        },
-      }
-      this.pushLiveTimelinePoint(true)
-    },
-    markLiveTimerSeen(liveId, timestamp = Date.now()) {
-      const uid = String(this.userId || "")
-      if (!uid) {
-        return
-      }
-      const liveIdText = String(liveId || "")
-      this.ensureLiveSummary(liveIdText)
-      this.startLiveTimelineSampler()
-      const old = this.liveTimerByUser[uid]
-      if (!old?.startedAt) {
-        this.startLiveTimer(liveIdText, timestamp)
-        return
-      }
-      if (old.liveId && liveIdText && old.liveId !== liveIdText) {
-        this.finishLiveTimer(Math.floor(Number(old.lastSeenAt) || timestamp), true)
-        this.startLiveTimer(liveIdText, timestamp)
-        return
-      }
-      this.liveTimerByUser = {
-        ...this.liveTimerByUser,
-        [uid]: {
-          liveId: liveIdText || old.liveId || "",
-          startedAt: old.startedAt,
-          lastSeenAt: Math.max(Math.floor(Number(old.lastSeenAt) || old.startedAt), Math.floor(timestamp)),
-        },
-      }
-      this.room.liveStartTime = Math.floor(Number(old.startedAt) || timestamp)
-    },
-    finishLiveTimer(endedAt = Date.now(), useLastSeen = false) {
-      const uid = String(this.userId || "")
-      if (!uid) {
-        return
-      }
-      const old = this.liveTimerByUser[uid]
-      if (!old?.startedAt) {
-        this.room.liveStartTime = 0
-        this.room.accumulatedTime = 0
-        return
-      }
-      const fallbackEnd = useLastSeen ? old.lastSeenAt : endedAt
-      const effectiveEnd = Math.floor(Number(fallbackEnd) || Number(old.lastSeenAt) || endedAt)
-      this.liveDailyStatsByUser = addLiveDurationByDate(this.liveDailyStatsByUser, uid, old.startedAt, effectiveEnd)
-      const nextTimers = { ...this.liveTimerByUser }
-      delete nextTimers[uid]
-      this.liveTimerByUser = nextTimers
-      this.room.liveStartTime = 0
-      this.room.accumulatedTime = 0
-      this.stopLiveTimelineSampler()
-    },
     log(message) {
       const text = String(message || "")
       this.logs.unshift({
@@ -884,55 +516,34 @@ export const useLiveStore = defineStore("live", {
       this.logs = this.logs.slice(0, 200)
       appendNativeLog(text).catch(() => {})
     },
-    historyForUser(userId) {
-      return userId === String(this.userId) ? this.liveHistory : this.liveHistoryByUser[userId] || []
+    async loadLiveJournal() {
+      const userId = this.userId
+      if (!userId) return
+      const sequence = ++this.journal.sequence
+      const isCurrent = () => this.userId === userId && this.journal.sequence === sequence
+      try {
+        const view = await this.request(BackendTypes.GET_LIVE_JOURNAL, { revision: this.journal.revision })
+        if (!isCurrent()) return
+        this.journal.revision = view.revision
+        this.journal.dayStartedAt = view.dayStartedAt
+        this.journal.todaySeconds = view.todaySeconds
+        this.journal.error = view.saveError || ""
+        this.room.liveStartTime = view.activeStartedAt || 0
+        if (Array.isArray(view.records)) {
+          const playback = new Map(this.liveHistory.map((record) => [record.liveId, record.playback]))
+          this.liveHistory = view.records.map((record) => formatLiveRecord(record, playback.get(record.liveId)))
+        }
+      } catch (error) {
+        if (isCurrent()) this.journal.error = `读取直播记录失败：${formatError(error)}`
+      }
     },
-    saveLiveRecord(userId, record) {
-      const history = this.historyForUser(userId)
-      const index = history.findIndex((item) => item.liveId === record.liveId)
-      const next = index === -1
-        ? [record, ...history].slice(0, 100)
-        : history.map((item, position) => position === index ? record : item)
-      if (userId === String(this.userId)) {
-        this.liveHistory = next
-      }
-      this.liveHistoryByUser = { ...this.liveHistoryByUser, [userId]: normalizeLiveHistoryRecords(next) }
-      this.persist()
-    },
-    syncLiveTimelineToHistory() {
-      const liveId = this.summary.liveId
-      if (!liveId) {
-        return
-      }
-      const index = this.liveHistory.findIndex((item) => item.liveId === liveId)
-      if (index < 0) {
-        return
-      }
-      const timeline = Array.isArray(this.summary.timeline) ? this.summary.timeline : []
-      this.liveHistory = this.liveHistory.map((item, itemIndex) => (
-        itemIndex === index ? { ...item, timeline } : item
-      ))
-    },
-    pushLiveTimelinePoint(force = false) {
-      if (!this.live.isLive && !this.room.isLive && !this.summary.liveId) {
-        return
-      }
-      const now = Date.now()
-      const timeline = Array.isArray(this.summary.timeline) ? this.summary.timeline : []
-      const last = timeline[timeline.length - 1]
-      if (!force && last && now - last.time < 30000) {
-        return
-      }
-      timeline.push({
-        time: now,
-        onlineCount: Number(this.room.onlineCount || 0),
-        danmakuCount: Number(this.summary.danmakuCount || 0),
-      })
-      this.summary.timeline = timeline.slice(-720)
-    },
-    removeLiveRecord(liveId) {
-      this.liveHistory = this.liveHistory.filter((item) => item.liveId !== liveId)
-      this.persist()
+    async removeLiveRecord(liveId) {
+      const userId = this.userId
+      await this.request(BackendTypes.DELETE_LIVE_RECORD, { liveID: liveId })
+      if (this.userId !== userId) return
+      this.journal.revision = 0
+      this.liveHistory = this.liveHistory.filter((record) => record.liveId !== liveId)
+      await this.loadLiveJournal()
     },
     bindBackendEvents() {
       if (this.eventsBound) {
@@ -988,8 +599,6 @@ export const useLiveStore = defineStore("live", {
       if (nextUserId === this.userId) return
       this.clearAccountSession()
       this.userId = nextUserId
-      this.loadHistoryForCurrentUser()
-      this.summary = normalizeLiveSummary(this.liveSummaryByUser[nextUserId])
     },
     async restoreSession() {
       await this.connect()
@@ -1040,15 +649,11 @@ export const useLiveStore = defineStore("live", {
       }
     },
     clearAccountSession() {
-      this.stopLiveTimelineSampler()
-      if (this.userId && this.liveTimerByUser[this.userId]?.startedAt && this.summary.liveId) {
-        this.liveSummaryByUser = { ...this.liveSummaryByUser, [this.userId]: normalizeLiveSummary(this.summary) }
-      }
-      this.saveHistoryForCurrentUser()
+      this.journal = liveJournalView(this.journal.sequence + 1)
+      this.liveHistory = []
       this.userName = ""
       this.userId = ""
       this.userProfile = normalizeUserProfile()
-      this.loadHistoryForCurrentUser()
       this.guardianClub.clubName = ""
       this.guardianClub.medalCount = 0
       this.guardianClub.rankList = []
@@ -1065,11 +670,9 @@ export const useLiveStore = defineStore("live", {
       this.room.billList = []
       this.room.todayFansAdded = 0
       this.room.liveStartTime = 0
-      this.room.accumulatedTime = 0
       this.live.isLive = false
       this.live.liveId = ""
       this.live.statusPending = false
-      this.summary = emptyLiveSummary()
       this.live.streamName = ""
       this.live.streamUrl = ""
       this.live.streamKey = ""
@@ -1154,12 +757,10 @@ export const useLiveStore = defineStore("live", {
         }
         return
       }
-      let timelineChanged = false
       if (message.type === BackendDanmuTypes.DISPLAY_INFO && message.data) {
         const onlineCount = parseCount(message.data.watchingCount, message.data.WatchingCount)
         if (onlineCount !== null && Date.now() >= this.room.suppressOnlineCountUntil) {
           this.room.onlineCount = onlineCount
-          timelineChanged = true
         }
         const likeCount = parseCount(message.data.likeCount, message.data.LikeCount)
         if (likeCount !== null) {
@@ -1193,11 +794,9 @@ export const useLiveStore = defineStore("live", {
       }
       const list = mapBackendDanmuMessage(message)
       const isRecent = message.type === BackendDanmuTypes.RECENT_COMMENT
-      let newDanmakuCount = 0
       list.forEach((item) => {
         if (!isDuplicateDanmaku(this.room.danmakuList, item)) {
           this.room.danmakuList.unshift(item)
-          newDanmakuCount += 1
           if (!isRecent && this.tts.enabled) {
             ttsService.speakDanmaku(item, this.tts, {
               sourceType: message.type,
@@ -1207,12 +806,6 @@ export const useLiveStore = defineStore("live", {
         }
       })
       this.room.danmakuList = this.room.danmakuList.slice(0, 300)
-      if (newDanmakuCount) {
-        this.summary.danmakuCount = Number(this.summary.danmakuCount || 0) + newDanmakuCount
-      }
-      if (timelineChanged || newDanmakuCount) {
-        this.pushLiveTimelinePoint()
-      }
     },
     async loadRoom({ refresh = false } = {}) {
       const session = this.getLiveSession()
@@ -1231,6 +824,8 @@ export const useLiveStore = defineStore("live", {
       } catch (error) {
         this.markLiveStatusPending(session, error)
         return false
+      } finally {
+        if (this.userId === session.userId) await this.loadLiveJournal()
       }
     },
     async loadWatchingList() {
@@ -1468,8 +1063,7 @@ export const useLiveStore = defineStore("live", {
       if (!id) {
         return
       }
-      // 仅更新内存中的 liveHistory；playback 不会持久化（normalizeLiveHistoryRecords 会剔除），
-      // 所以这里不调用 persist()，避免不必要的存储写入。
+      // 签名回放地址只保留在当前界面的内存里。
       this.liveHistory = this.liveHistory.map((item) => (
         item.liveId === id ? { ...item, playback } : item
       ))
@@ -1708,27 +1302,13 @@ export const useLiveStore = defineStore("live", {
       if (current.userId !== userId) return
       const liveId = String(data.liveID || "")
       if (!liveId) throw new Error("AcFun 未返回直播场次")
-      if (current.liveId && current.liveId !== liveId) {
-        this.finalizeLive(current, { reason: "直播场次已变化" })
-      }
-      this.live.statusPending = false
-      this.live.isLive = true
-      this.live.liveId = liveId
-      this.room.liveId = liveId
-      this.room.isLive = true
-      if (current.liveId !== liveId) this.room.danmakuList = []
-      this.room.diamondCount = 0
-      this.room.todayFansAdded = 0
-      this.startLiveTimer(liveId)
-      this.room.accumulatedTime = 0
-      this.pushLiveTimelinePoint(true)
-      this.persist()
+      this.observeLiveStatus(current, liveId)
       this.log(`开播成功：${data.liveID}`)
       await this.loadRoom()
     },
     getLiveSession() {
       const userId = String(this.userId || "")
-      const liveId = String(this.live.liveId || this.room.liveId || this.liveTimerByUser[userId]?.liveId || "")
+      const liveId = String(this.live.liveId || this.room.liveId || "")
       return { userId, liveId }
     },
     isCurrentLiveSession(session) {
@@ -1744,63 +1324,25 @@ export const useLiveStore = defineStore("live", {
       if (!this.isCurrentLiveSession(session)) return false
       const liveId = String(observedLiveId || "")
       this.live.statusPending = false
-      if (!liveId) {
-        this.finalizeLive(session, { reason: "AcFun 显示已关播" })
-        this.live.isLive = false
-        this.room.isLive = false
-        this.live.liveCutInfo = { status: false, url: "", redirectURL: "" }
-        return false
-      }
-      if (session.liveId && session.liveId !== liveId) {
-        this.finalizeLive(session, { reason: "直播场次已变化" })
-      }
       if (session.liveId !== liveId) {
         this.room.danmakuList = []
+        this.room.onlineCount = 0
+        this.room.likeCount = 0
         this.room.diamondCount = 0
         this.room.todayFansAdded = 0
+        this.room.watchingList = []
+        this.room.billList = []
+        this.live.liveCutInfo = { status: false, url: "", redirectURL: "" }
       }
-      this.live.liveId = liveId
-      this.room.liveId = liveId
-      this.live.isLive = true
-      this.room.isLive = true
-      this.markLiveTimerSeen(liveId)
-      this.pushLiveTimelinePoint()
-      this.persist()
-      return true
-    },
-    finalizeLive(session, { reason, duration }) {
-      const { userId, liveId } = session
-      if (!userId || !liveId || !this.isCurrentLiveSession(session)) return
-      const alreadyRecorded = this.historyForUser(userId).some((item) => item.liveId === liveId)
-      const endedAt = Date.now()
-      const estimatedDuration = this.room.liveStartTime ? endedAt - this.room.liveStartTime : 0
-      this.ensureLiveSummary(liveId)
-      this.summary.endReason = reason
-      this.summary.endedAt = new Date(endedAt).toLocaleString()
-      this.summary.duration = this.formatDuration(Math.max(0, Number(duration) || estimatedDuration))
-      this.pushLiveTimelinePoint(true)
-      this.finishLiveTimer(endedAt)
-      this.live.isLive = false
-      this.room.isLive = false
-      this.live.statusPending = false
-      this.live.liveId = ""
-      this.room.liveId = ""
-      this.live.liveCutInfo = { status: false, url: "", redirectURL: "" }
-      if (alreadyRecorded) {
-        this.persist()
-        return
-      }
-      this.saveLiveRecord(userId, summaryRecord(this.summary, this.live, endedAt))
-      this.log(`直播已结束：${reason}`)
-      return this.loadSummary(session).catch((error) => {
-        this.log(`直播统计获取失败：${formatError(error)}`)
-      })
+      this.live.liveId = this.room.liveId = liveId
+      this.live.isLive = this.room.isLive = Boolean(liveId)
+      return Boolean(liveId)
     },
     async stopLive() {
       const session = this.getLiveSession()
       if (!session.userId || !session.liveId) return
-      const info = await this.request(BackendTypes.STOP_LIVE, { liveID: session.liveId })
-      await this.finalizeLive(session, { reason: info.endReason || "主播关播", duration: info.duration })
+      await this.request(BackendTypes.STOP_LIVE, { liveID: session.liveId })
+      if (this.userId === session.userId) await this.loadRoom()
     },
     async obsCommand(type, timeout = 60_000, data) {
       const status = await this.request(type, data, { timeout })
@@ -1888,32 +1430,6 @@ export const useLiveStore = defineStore("live", {
       })
       this.persist()
       this.log("标题和封面已更新")
-    },
-    async loadSummary({ userId, liveId }) {
-      if (String(this.userId) !== userId) return
-      const data = await this.request(BackendTypes.GET_SUMMARY, { liveID: liveId })
-      const record = this.historyForUser(userId).find((item) => item.liveId === liveId)
-      if (!record) return
-      const stats = {
-        endReason: data.endReason || record.endReason,
-        diamond: data.diamondCount ?? record.diamond,
-        gift: data.giftCount ?? record.gift,
-        banana: data.bananaCount ?? record.banana,
-        watchCount: data.watchCount ?? record.watchCount,
-        likeCount: data.likeCount ?? record.likeCount,
-        duration: Number(data.duration) > 0 ? this.formatDuration(data.duration) : record.duration,
-      }
-      if (String(this.userId) === userId && this.summary.liveId === liveId) {
-        Object.assign(this.summary, stats)
-      }
-      this.saveLiveRecord(userId, { ...record, ...stats })
-    },
-    formatDuration(ms) {
-      const totalSeconds = Math.floor(ms / 1000)
-      const hours = String(Math.floor(totalSeconds / 3600)).padStart(2, "0")
-      const minutes = String(Math.floor((totalSeconds % 3600) / 60)).padStart(2, "0")
-      const seconds = String(totalSeconds % 60).padStart(2, "0")
-      return `${hours}:${minutes}:${seconds}`
     },
   },
 })

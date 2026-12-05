@@ -39,6 +39,8 @@ type Options struct {
 	LoadOBSSettings   func() (OBSSettings, error)
 	SaveOBSConnection func(enabled, restore bool) error
 	OverlayURL        func() (string, error)
+	LoadLiveJournal   func(int64) (LiveJournalData, error)
+	SaveLiveJournal   func(int64, LiveJournalData) error
 }
 
 // newAcFunLiveWithRetry wraps acfundanmu.NewAcFunLive with a few quick retries
@@ -87,6 +89,8 @@ type Server struct {
 	saveCredential  func([]byte) error
 	obs             *obsController
 	view            roomFeed
+	journal         liveJournal
+	summaryLookup   func(*session, string) (*acfundanmu.Summary, error)
 }
 
 // Start binds the loopback listener before returning the server to the caller.
@@ -116,6 +120,9 @@ func Start(opts Options) (*Server, error) {
 		loadCredential: opts.LoadCredential,
 		saveCredential: opts.SaveCredential,
 		obs:            newOBSController(opts),
+		journal: liveJournal{
+			accounts: make(map[int64]*journalAccount), load: opts.LoadLiveJournal, save: opts.SaveLiveJournal,
+		},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", server.wsHandler)
@@ -148,6 +155,7 @@ func (server *Server) MiniURL() string {
 
 func (server *Server) Close() error {
 	server.cancel()
+	journalErr := server.journal.close()
 	if server.obs != nil {
 		server.obs.close()
 	}
@@ -161,7 +169,7 @@ func (server *Server) Close() error {
 	for client := range clients {
 		_ = client.Close()
 	}
-	return err
+	return errors.Join(err, journalErr)
 }
 
 func (server *Server) danmuClient() acfundanmu.DanmuClient {

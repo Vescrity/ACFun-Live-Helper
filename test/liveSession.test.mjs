@@ -35,54 +35,10 @@ function createLiveStore() {
   store.room.isLive = true
   store.room.liveId = "previous-live"
   store.room.liveStartTime = Date.now() - 60_000
-  store.liveTimerByUser = {
-    "100": { liveId: "previous-live", startedAt: store.room.liveStartTime, lastSeenAt: Date.now() },
-  }
-  store.summary.liveId = "previous-live"
-  store.summary.timeline = [{ time: store.room.liveStartTime, onlineCount: 12 }]
   return store
 }
 
-test("a late summary updates the original account and broadcast", { timeout: 5000 }, async () => {
-  const store = createLiveStore()
-  const summaryRequested = Promise.withResolvers()
-  const summaryReply = Promise.withResolvers()
-  store.request = async (type, data) => {
-    if (type === BackendTypes.STOP_LIVE) return { duration: 60_000 }
-    assert.equal(type, BackendTypes.GET_SUMMARY)
-    assert.equal(data.liveID, "previous-live")
-    summaryRequested.resolve()
-    return summaryReply.promise
-  }
-
-  const stopping = store.stopLive()
-  await summaryRequested.promise
-  store.userId = "200"
-  store.loadHistoryForCurrentUser()
-  store.live.title = "下一场"
-  store.live.liveId = "next-live"
-  store.live.isLive = true
-  store.room.liveId = "next-live"
-  store.room.isLive = true
-  store.summary.liveId = "next-live"
-  store.summary.watchCount = 1
-  store.summary.timeline = [{ time: Date.now(), onlineCount: 5 }]
-  summaryReply.resolve({ watchCount: 500, duration: 61_000 })
-  await stopping
-
-  const [record] = store.liveHistoryByUser["100"]
-  assert.equal(record.liveId, "previous-live")
-  assert.equal(record.title, "上一场")
-  assert.equal(record.timeline[0].onlineCount, 12)
-  assert.equal(record.watchCount, 500)
-  assert.equal(record.duration, "00:01:01")
-  assert.deepEqual(store.liveHistory, [])
-  assert.equal(store.summary.liveId, "next-live")
-  assert.equal(store.summary.watchCount, 1)
-  assert.equal(store.summary.timeline[0].onlineCount, 5)
-})
-
-test("a danmaku disconnect leaves an ongoing broadcast and OBS running", () => {
+test("a danmaku disconnect and an unknown AcFun status preserve the running timer", async () => {
   const store = createLiveStore()
   const startedAt = store.room.liveStartTime
   const unexpectedRequests = []
@@ -90,17 +46,18 @@ test("a danmaku disconnect leaves an ongoing broadcast and OBS running", () => {
   store.obs.stopStreamingAfterClose = true
   store.request = async (type) => {
     unexpectedRequests.push(type)
-    return {}
+    if (type === BackendTypes.GET_USER_LIVE_INFO) throw new Error("timeout")
+    assert.equal(type, BackendTypes.GET_LIVE_JOURNAL)
+    return { revision: 1, activeStartedAt: startedAt, todaySeconds: 0, records: [] }
   }
 
-  try {
-    store.handleDanmuMessage({ type: BackendDanmuTypes.DANMU_STOP, liverUID: 100, liveID: "previous-live" })
-    assert.equal(store.live.isLive, true)
-    assert.equal(store.room.liveId, "previous-live")
-    assert.equal(store.room.liveStartTime, startedAt)
-    assert.equal(store.liveHistory.length, 0)
-    assert.deepEqual(unexpectedRequests, [])
-  } finally {
-    store.stopLiveTimelineSampler()
-  }
+  store.handleDanmuMessage({ type: BackendDanmuTypes.DANMU_STOP, liverUID: 100, liveID: "previous-live" })
+  assert.deepEqual(unexpectedRequests, [])
+  await store.loadRoom()
+  assert.equal(store.live.statusPending, true)
+  assert.equal(store.live.isLive, true)
+  assert.equal(store.room.liveId, "previous-live")
+  assert.equal(store.room.liveStartTime, startedAt)
+  assert.equal(store.liveHistory.length, 0)
+  assert.deepEqual(unexpectedRequests, [BackendTypes.GET_USER_LIVE_INFO, BackendTypes.GET_LIVE_JOURNAL])
 })
