@@ -343,31 +343,16 @@ func (ac *acLive) checkLiveAuth(v *fastjson.Value, reqID string) string {
 
 // 启动直播
 func (ac *acLive) startLive(v *fastjson.Value, reqID string) string {
-	title := string(v.GetStringBytes("data", "title"))
-	if title == "" {
-		ac.conn.debug("startLive() error: No title")
-		return fmt.Sprintf(respErrJSON, startLiveType, quote(reqID), invalidReqData, quote("Need title"))
-	}
-	coverFile := string(v.GetStringBytes("data", "coverFile"))
-	if coverFile == "" {
-		ac.conn.debug("startLive() error: No coverFile")
-		return fmt.Sprintf(respErrJSON, startLiveType, quote(reqID), invalidReqData, quote("Need coverFile"))
+	opts := readLiveStartOptions(v)
+	if err := opts.validate(); err != nil {
+		return fmt.Sprintf(respErrJSON, startLiveType, quote(reqID), invalidReqData, quote(err.Error()))
 	}
 	streamName := string(v.GetStringBytes("data", "streamName"))
 	if streamName == "" {
 		ac.conn.debug("startLive() error: No streamName")
 		return fmt.Sprintf(respErrJSON, startLiveType, quote(reqID), invalidReqData, quote("Need streamName"))
 	}
-	portrait := v.GetBool("data", "portrait")
-	panoramic := v.GetBool("data", "panoramic")
-	categoryID := v.GetInt("data", "categoryID")
-	subCategoryID := v.GetInt("data", "subCategoryID")
-
-	liveID, err := ac.ac.StartLive(title, coverFile, streamName, portrait, panoramic,
-		&acfundanmu.LiveType{
-			CategoryID:    categoryID,
-			SubCategoryID: subCategoryID,
-		})
+	liveID, err := opts.start(ac.ac, streamName)
 	if err != nil {
 		ac.conn.debug("startLive() error: %v", err)
 		return fmt.Sprintf(respErrJSON, startLiveType, quote(reqID), reqHandleErr, quote(err.Error()))
