@@ -110,12 +110,6 @@ func registerWebUIHandlers(mux *http.ServeMux, app *App) func() {
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	mux.HandleFunc("/api/overlay-style", methodHandler("POST", func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		_ = app.BroadcastOverlayStyle(string(body))
-		w.WriteHeader(http.StatusOK)
-	}))
-
 	registerWebCover(mux, app)
 	return closePlayback
 }

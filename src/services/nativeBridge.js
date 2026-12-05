@@ -216,12 +216,6 @@ export async function launchMiniWindow() {
   window.open('/mini', '_blank', 'noopener,noreferrer')
 }
 
-export async function broadcastOverlayStyle(payload) {
-  const app = wailsApp()
-  if (app && app.BroadcastOverlayStyle) return app.BroadcastOverlayStyle(String(payload || ""))
-  apiPost('/overlay-style', String(payload || ""))
-}
-
 export async function downloadPlaybackToFile(userId, liveId, name) {
   const app = wailsApp()
   if (app && app.DownloadPlaybackToFile) {

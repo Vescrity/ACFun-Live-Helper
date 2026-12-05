@@ -6,10 +6,6 @@ export function AppendLog(arg1) {
   return window['go']['main']['App']['AppendLog'](arg1);
 }
 
-export function BroadcastOverlayStyle(arg1) {
-  return window['go']['main']['App']['BroadcastOverlayStyle'](arg1);
-}
-
 export function CopyText(arg1) {
   return window['go']['main']['App']['CopyText'](arg1);
 }

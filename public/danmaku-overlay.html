@@ -242,33 +242,35 @@
 
       const STATUS_AUTO_HIDE_MS = 6000
       const feed = document.querySelector("#feed")
+      const DEFAULT_STYLE = Object.freeze({
+        maxItems: 18,
+        fontSize: 18,
+        fontFamily: "Microsoft YaHei, Noto Sans SC, sans-serif",
+        nameFontFamily: "",
+        contentFontFamily: "",
+        textColor: "#ffffff",
+        nameColor: "#fd4c5d",
+        bubbleColor: "rgba(36, 27, 32, 0.78)",
+        bubbleEnabled: true,
+        showAvatar: true,
+        animation: "slide",
+        rounded: 18,
+        gap: 10,
+        scale: 1,
+        convertChinese: "none",
+      })
       const state = {
-        style: {
-          maxItems: 18,
-          fontSize: 18,
-          fontFamily: "Microsoft YaHei, Noto Sans SC, sans-serif",
-          nameFontFamily: "",
-          contentFontFamily: "",
-          textColor: "#ffffff",
-          nameColor: "#fd4c5d",
-          bubbleColor: "rgba(36, 27, 32, 0.78)",
-          bubbleEnabled: true,
-          showAvatar: true,
-          animation: "slide",
-          rounded: 18,
-          gap: 10,
-          scale: 1,
-          convertChinese: "none",
-        },
+        style: DEFAULT_STYLE,
         placeholderShown: false,
         statusFadeTimer: null,
       }
+      let chineseConverter = (text) => text
+      let openCCLoading = null
 
       applyStyle()
-      ensureChineseConverter()
       showPlaceholder()
       const source = new EventSource(new URL("events", window.location.href))
-      source.addEventListener("style", (event) => applyStylePatch(event.data))
+      source.addEventListener("style", (event) => applyStyleSnapshot(event.data))
       source.addEventListener("danmu", handleMessage)
       source.onopen = clearStatus
       source.onerror = () => {
@@ -276,17 +278,18 @@
         showStatus("弹幕源连接已断开，正在重连…", { tone: "warn" })
       }
 
-      function applyStylePatch(raw) {
-        let patch
+      function applyStyleSnapshot(raw) {
+        let style
         try {
-          patch = JSON.parse(raw)
+          style = JSON.parse(raw)
         } catch (_) {
           return
         }
-        if (!patch || typeof patch !== "object") return
+        if (!style || typeof style !== "object" || Array.isArray(style)) return
         const previousConvert = state.style.convertChinese
-        Object.assign(state.style, patch)
+        state.style = { ...DEFAULT_STYLE, ...style }
         applyStyle()
+        trimFeed()
         if (state.style.convertChinese !== previousConvert) {
           ensureChineseConverter()
         }
@@ -311,29 +314,28 @@
         document.documentElement.style.zoom = Number.isFinite(scale) && scale > 0 ? scale : 1
       }
 
-      let chineseConverter = (text) => text
-
       async function ensureChineseConverter() {
         const mode = state.style.convertChinese
-        if (!mode || mode === "none") {
-          chineseConverter = (text) => text
-          return
-        }
+        chineseConverter = (text) => text
+        if (!mode || mode === "none") return
         try {
           if (!window.OpenCC) {
-            await new Promise((resolve, reject) => {
+            openCCLoading ??= new Promise((resolve, reject) => {
               const script = document.createElement("script")
               script.src = "https://cdn.jsdelivr.net/npm/opencc-js@1.0.5/dist/umd/full.js"
               script.onload = resolve
               script.onerror = reject
               document.head.appendChild(script)
+            }).catch((error) => {
+              openCCLoading = null
+              throw error
             })
+            await openCCLoading
           }
+          if (state.style.convertChinese !== mode) return
           const opts = mode === "s2t" ? { from: "cn", to: "twp" } : { from: "twp", to: "cn" }
           chineseConverter = window.OpenCC.Converter(opts)
-        } catch (_) {
-          chineseConverter = (text) => text
-        }
+        } catch (_) {}
       }
 
       function convertChineseText(text) {
@@ -618,8 +620,12 @@
         body.append(name, content)
         article.appendChild(body)
         feed.appendChild(article)
+        trimFeed()
+      }
 
-        while (feed.children.length > Number(state.style.maxItems || 18)) {
+      function trimFeed() {
+        const limit = Math.max(1, Number(state.style.maxItems) || DEFAULT_STYLE.maxItems)
+        while (feed.children.length > limit) {
           feed.firstElementChild.remove()
         }
       }

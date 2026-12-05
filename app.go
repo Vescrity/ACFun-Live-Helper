@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"mime"
@@ -11,10 +10,8 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,32 +29,19 @@ type App struct {
 	overlayServer *http.Server
 	overlayURL    string
 	overlayError  error
-	// overlay 样式实时同步：BroadcastOverlayStyle 把最新样式 JSON 缓存到 overlayStyle，
-	// 同时通过 SSE 推送给所有连入 /events 的 overlay 客户端，避免 OBS 必须手动刷新浏览器源。
-	overlayStyleMu   sync.RWMutex
-	overlayStyle     string
-	overlayClientsMu sync.Mutex
-	overlayClients   map[*overlaySSEClient]struct{}
-	logFile          *os.File
-	logPath          string
-	logMu            sync.Mutex
-	sysStatsMu       sync.Mutex
-	cpuPercent       float64
-	memPercent       float64
-	stopStatsChan    chan struct{}
-	isMini           bool
-	miniMu           sync.Mutex
-	miniProcess      *exec.Cmd
-	miniClosing      bool
-}
-
-type overlaySSEClient struct {
-	ch chan overlayEvent
-}
-
-type overlayEvent struct {
-	kind    string
-	payload string
+	overlayCancel context.CancelFunc
+	overlay       overlayFeed
+	logFile       *os.File
+	logPath       string
+	logMu         sync.Mutex
+	sysStatsMu    sync.Mutex
+	cpuPercent    float64
+	memPercent    float64
+	stopStatsChan chan struct{}
+	isMini        bool
+	miniMu        sync.Mutex
+	miniProcess   *exec.Cmd
+	miniClosing   bool
 }
 
 func NewApp(selectedProfile profile, isMini bool) *App {
@@ -164,7 +148,7 @@ func (a *App) startBackend() error {
 		Debug:   true,
 		TCP:     envBool("ACLIVE_BACKEND_TCP"),
 		LogAll:  envBool("ACLIVE_BACKEND_LOGALL"),
-		OnDanmu: func(message string) { a.publishOverlayEvent(overlayEvent{kind: "danmu", payload: message}) },
+		OnDanmu: a.overlay.publishDanmu,
 		LoadCredential: func() ([]byte, error) {
 			data, err := os.ReadFile(credentialPath)
 			if errors.Is(err, os.ErrNotExist) {
@@ -211,176 +195,6 @@ func (a *App) stopBackend() {
 			log.Printf("failed to close embedded backend: %v", err)
 		}
 	}
-}
-
-// ========== 共享业务逻辑：Overlay 弹幕服务器（SSE） ==========
-
-const overlayPreferredPort = 15370
-
-func (a *App) GetOverlayBaseUrl() (string, error) {
-	if a.overlayError != nil {
-		return "", a.overlayError
-	}
-	if a.overlayURL == "" {
-		return "", errors.New("弹幕源服务未启动")
-	}
-	return a.overlayURL + "/danmaku-overlay.html", nil
-}
-
-func (a *App) startOverlayServer() error {
-	if a.overlayServer != nil && a.overlayURL != "" {
-		return nil
-	}
-
-	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(overlayPreferredPort)))
-	if err != nil {
-		a.overlayError = fmt.Errorf("无法监听弹幕源端口 %d: %w", overlayPreferredPort, err)
-		return a.overlayError
-	}
-
-	a.overlayClientsMu.Lock()
-	if a.overlayClients == nil {
-		a.overlayClients = make(map[*overlaySSEClient]struct{})
-	}
-	a.overlayClientsMu.Unlock()
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/events", a.serveOverlayEvents)
-	mux.HandleFunc("GET /danmaku-overlay.html", a.serveOverlayAsset)
-
-	path := "/overlay/" + a.profile.name
-	root := http.NewServeMux()
-	root.Handle(path+"/", http.StripPrefix(path, mux))
-	a.overlayURL = "http://" + listener.Addr().String() + path
-	server := &http.Server{
-		Handler:           root,
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-	a.overlayServer = server
-
-	go func() {
-		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Printf("danmaku overlay server stopped: %v", err)
-		}
-	}()
-
-	return nil
-}
-
-func (a *App) stopOverlayServer(parent context.Context) {
-	if a.overlayServer == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
-	defer cancel()
-	if err := a.overlayServer.Shutdown(ctx); err != nil {
-		log.Printf("failed to stop danmaku overlay server: %v", err)
-		_ = a.overlayServer.Close()
-	}
-}
-
-func (a *App) serveOverlayEvents(response http.ResponseWriter, request *http.Request) {
-	flusher, ok := response.(http.Flusher)
-	if !ok {
-		http.Error(response, "streaming unsupported", http.StatusInternalServerError)
-		return
-	}
-	response.Header().Set("Content-Type", "text/event-stream")
-	response.Header().Set("Cache-Control", "no-store")
-	response.Header().Set("Connection", "keep-alive")
-	response.Header().Set("X-Accel-Buffering", "no")
-	client := &overlaySSEClient{ch: make(chan overlayEvent, 64)}
-
-	a.overlayClientsMu.Lock()
-	if a.overlayClients == nil {
-		a.overlayClients = make(map[*overlaySSEClient]struct{})
-	}
-	a.overlayClients[client] = struct{}{}
-	a.overlayClientsMu.Unlock()
-
-	defer func() {
-		a.overlayClientsMu.Lock()
-		delete(a.overlayClients, client)
-		a.overlayClientsMu.Unlock()
-	}()
-
-	a.overlayStyleMu.RLock()
-	current := a.overlayStyle
-	a.overlayStyleMu.RUnlock()
-	if current != "" {
-		writeSSE(response, "style", current)
-	}
-	flusher.Flush()
-
-	ctx := request.Context()
-	keepalive := time.NewTicker(25 * time.Second)
-	defer keepalive.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-a.ctx.Done():
-			return
-		case msg, ok := <-client.ch:
-			if !ok {
-				return
-			}
-			writeSSE(response, msg.kind, msg.payload)
-			flusher.Flush()
-		case <-keepalive.C:
-			_, _ = io.WriteString(response, ": keepalive\n\n")
-			flusher.Flush()
-		}
-	}
-}
-
-func writeSSE(w io.Writer, event, payload string) {
-	cleaned := strings.ReplaceAll(payload, "\r", "")
-	cleaned = strings.ReplaceAll(cleaned, "\n", " ")
-	_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, cleaned)
-}
-
-// BroadcastOverlayStyle 由前端在样式变化时调用：缓存最新样式 JSON 字符串并推给所有 overlay 客户端，
-// 让 OBS 浏览器源无需手动刷新即可应用新设置。
-func (a *App) BroadcastOverlayStyle(payload string) error {
-	if a.isMini {
-		return errors.New("悬浮窗不能修改弹幕源样式")
-	}
-	if payload == "" {
-		return nil
-	}
-	a.overlayStyleMu.Lock()
-	a.overlayStyle = payload
-	a.overlayStyleMu.Unlock()
-	a.publishOverlayEvent(overlayEvent{kind: "style", payload: payload})
-	return nil
-}
-
-func (a *App) publishOverlayEvent(event overlayEvent) {
-	a.overlayClientsMu.Lock()
-	defer a.overlayClientsMu.Unlock()
-	for c := range a.overlayClients {
-		select {
-		case c.ch <- event:
-		default:
-		}
-	}
-}
-
-func (a *App) serveOverlayAsset(response http.ResponseWriter, request *http.Request) {
-	assetPath := strings.TrimPrefix(path.Clean("/"+request.URL.Path), "/")
-	if assetPath == "" {
-		assetPath = "danmaku-overlay.html"
-	}
-
-	response.Header().Set("Cache-Control", "no-store")
-
-	if serveEmbeddedAsset(response, request, assetPath) {
-		return
-	}
-
-	http.NotFound(response, request)
 }
 
 // ========== 共享业务逻辑：系统信息 ==========
