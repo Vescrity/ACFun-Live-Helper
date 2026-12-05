@@ -2,13 +2,13 @@ package backend
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/orzogc/acfundanmu"
@@ -109,47 +109,20 @@ var cmdDispatch = map[int]func(*acLive, *fastjson.Value, string) string{
 }
 
 // 处理登陆命令
-func (conn *wsConn) login(acMap *sync.Map, account, password, reqID string) string {
-	var newAC *acfundanmu.AcFunLive
-	var err error
-	conn.debug("Client requests login")
-	if account == "" || password == "" {
-		newAC, err = acfundanmu.NewAcFunLive(acfundanmu.SetDanmuClient(danmuClient()))
-		if err != nil {
-			conn.debug("login() error: cannot login as anonymous: %v", err)
-			return fmt.Sprintf(respErrJSON, loginType, quote(reqID), reqHandleErr, quote(err.Error()))
-		}
-	} else {
-		cookies, err := acfundanmu.Login(account, password)
-		if err != nil {
-			conn.debug("login() error: cannot login as AcFun user: %v", err)
-			return fmt.Sprintf(respErrJSON, loginType, quote(reqID), reqHandleErr, quote(err.Error()))
-		}
-		newAC, err = acfundanmu.NewAcFunLive(acfundanmu.SetCookies(cookies), acfundanmu.SetDanmuClient(danmuClient()))
-		if err != nil {
-			conn.debug("login() error: %v", err)
-			return fmt.Sprintf(respErrJSON, loginType, quote(reqID), reqHandleErr, quote(err.Error()))
-		}
-	}
-	conn.debug("Client's login is successful, uid is %d", newAC.GetUserID())
-
-	ac := new(acLive)
-	ac.conn = conn
-	ac.ac = newAC
-	acMap.Store(0, ac)
-
-	info := ac.ac.GetTokenInfo()
-	data, err := json.Marshal(info)
+func (conn *wsConn) login(ctx context.Context, revision uint64, account, password, reqID string) string {
+	cookies, err := acfundanmu.Login(account, password)
 	if err != nil {
-		conn.debug("login() error: cannot marshal to json: %v", err)
 		return fmt.Sprintf(respErrJSON, loginType, quote(reqID), reqHandleErr, quote(err.Error()))
 	}
-
-	return fmt.Sprintf(respJSON, loginType, quote(reqID), fmt.Sprintf(`{"tokenInfo":%s}`, string(data)))
+	client, err := acfundanmu.NewAcFunLive(acfundanmu.SetCookies(cookies), acfundanmu.SetDanmuClient(danmuClient()))
+	if err != nil {
+		return fmt.Sprintf(respErrJSON, loginType, quote(reqID), reqHandleErr, quote(err.Error()))
+	}
+	return conn.acceptLogin(ctx, revision, client, loginType, reqID)
 }
 
 // 处理扫码登陆命令
-func (conn *wsConn) loginWithQRCode(acMap *sync.Map, reqID string) string {
+func (conn *wsConn) loginWithQRCode(ctx context.Context, revision uint64, reqID string) string {
 	conn.debug("Client requests login with QR code")
 
 	cookies, err := acfundanmu.LoginWithQRCode(func(qrCode acfundanmu.QRCode) {
@@ -176,21 +149,7 @@ func (conn *wsConn) loginWithQRCode(acMap *sync.Map, reqID string) string {
 		conn.debug("loginWithQRCode() error: %v", err)
 		return fmt.Sprintf(respErrJSON, QRCodeLoginType, quote(reqID), reqHandleErr, quote(err.Error()))
 	}
-	conn.debug("Client's login is successful, uid is %d", newAC.GetUserID())
-
-	ac := new(acLive)
-	ac.conn = conn
-	ac.ac = newAC
-	acMap.Store(0, ac)
-
-	info := ac.ac.GetTokenInfo()
-	data, err := json.Marshal(info)
-	if err != nil {
-		conn.debug("loginWithQRCode() error: cannot marshal to json: %v", err)
-		return fmt.Sprintf(respErrJSON, QRCodeLoginType, quote(reqID), reqHandleErr, quote(err.Error()))
-	}
-
-	return fmt.Sprintf(respJSON, QRCodeLoginSuccessType, quote(reqID), fmt.Sprintf(`{"tokenInfo":%s}`, string(data)))
+	return conn.acceptLogin(ctx, revision, newAC, QRCodeLoginSuccessType, reqID)
 }
 
 // 获取全部礼物的列表
@@ -510,16 +469,14 @@ func (ac *acLive) sendComment(v *fastjson.Value, reqID string) string {
 	form.Set("color", "16777215")
 	visitorToken, err := ac.getBrowserVisitorToken(token)
 	if err != nil {
-		ac.conn.debug("sendComment() error: cannot get visitor token: %v", err)
-		return fmt.Sprintf(respErrJSON, sendCommentType, quote(reqID), reqHandleErr, quote(err.Error()))
+		return fmt.Sprintf(respErrJSON, sendCommentType, quote(reqID), reqHandleErr, quote("无法取得 AcFun 弹幕发送凭据"))
 	}
 	form.Set("vst", visitorToken)
 
 	ac.conn.debug("sendComment() request: senderUID=%d liverUID=%d sessionLiverUID=%d sessionLiveID=%s targetLiveID=%s referer=%s", token.UserID, liverUID, ac.ac.GetLiverUID(), ac.ac.GetLiveID(), liveID, browserCommentReferer)
 	body, err := ac.postBrowserComment(token, form)
 	if err != nil {
-		ac.conn.debug("sendComment() error: %v", err)
-		return fmt.Sprintf(respErrJSON, sendCommentType, quote(reqID), reqHandleErr, quote(err.Error()))
+		return fmt.Sprintf(respErrJSON, sendCommentType, quote(reqID), reqHandleErr, quote("AcFun 弹幕发送请求失败"))
 	}
 
 	var p fastjson.Parser
@@ -553,7 +510,7 @@ func (ac *acLive) postBrowserComment(token *acfundanmu.TokenInfo, form *fasthttp
 		if !isTransientUpstreamError(err.Error()) {
 			return nil, err
 		}
-		ac.conn.debug("sendComment() transient browser request error (attempt %d/%d): %v", attempt+1, maxAttempts, err)
+		ac.conn.debug("sendComment() transient browser request error (attempt %d/%d)", attempt+1, maxAttempts)
 		if attempt < maxAttempts-1 {
 			time.Sleep(time.Duration(500*(attempt+1)) * time.Millisecond)
 		}

@@ -12,7 +12,7 @@ export function DownloadPlaybackToFile(arg1:string,arg2:string):Promise<string>;
 
 export function GenerateTTS(arg1:string,arg2:string,arg3:string,arg4:number,arg5:number,arg6:number,arg7:string):Promise<string>;
 
-export function GetBackendPort():Promise<number>;
+export function GetBackendURL():Promise<string>;
 
 export function GetLogPath():Promise<string>;
 

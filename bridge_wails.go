@@ -273,7 +273,7 @@ func (a *App) LaunchMiniWindow() error {
 		"ACLIVE_MINI_TOKEN="+token,
 		"ACLIVE_MINI_TOKEN_FILE="+tokenFile.Name(),
 		"ACLIVE_PARENT_PID="+strconv.Itoa(os.Getpid()),
-		"ACLIVE_PARENT_BACKEND_PORT="+strconv.Itoa(a.backendPort),
+		"ACLIVE_PARENT_BACKEND_URL="+a.backendServer.MiniURL(),
 		"ACLIVE_PARENT_OVERLAY_URL="+a.overlayURL,
 	)
 	if err := cmd.Start(); err != nil {

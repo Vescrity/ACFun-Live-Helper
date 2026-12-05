@@ -37,8 +37,8 @@ func main() {
 
 	app := NewApp(selectedProfile, isMini)
 	if isMini {
-		app.backendPort, err = strconv.Atoi(os.Getenv("ACLIVE_PARENT_BACKEND_PORT"))
-		if err != nil || app.backendPort < 1 || app.backendPort > 65535 {
+		app.backendURL = os.Getenv("ACLIVE_PARENT_BACKEND_URL")
+		if app.backendURL == "" {
 			log.Fatal("悬浮窗未取得主实例的后端地址")
 		}
 		app.overlayURL = os.Getenv("ACLIVE_PARENT_OVERLAY_URL")

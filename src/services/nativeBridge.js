@@ -116,11 +116,10 @@ export async function getOverlayBaseUrl() {
   return typeof data === 'string' ? data : ""
 }
 
-export async function getBackendPort() {
+export async function getBackendURL() {
   const app = wailsApp()
-  if (app && app.GetBackendPort) return app.GetBackendPort()
-  const data = await apiGet('/backend-port')
-  return data?.port ?? 0
+  if (app && app.GetBackendURL) return app.GetBackendURL()
+  return (await apiGet('/backend-url')) || ""
 }
 
 export async function getLogPath() {

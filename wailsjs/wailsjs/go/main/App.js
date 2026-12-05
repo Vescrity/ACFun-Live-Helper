@@ -22,8 +22,8 @@ export function GenerateTTS(arg1, arg2, arg3, arg4, arg5, arg6, arg7) {
   return window['go']['main']['App']['GenerateTTS'](arg1, arg2, arg3, arg4, arg5, arg6, arg7);
 }
 
-export function GetBackendPort() {
-  return window['go']['main']['App']['GetBackendPort']();
+export function GetBackendURL() {
+  return window['go']['main']['App']['GetBackendURL']();
 }
 
 export function GetLogPath() {

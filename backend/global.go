@@ -26,11 +26,13 @@ const (
 	setClientIDType
 	requestForwardDataType
 	forwardDataType
-	setTokenType
+	_ // 6 was used to upload credentials from the browser.
 	QRCodeLoginType
 	QRCodeScannedType
 	QRCodeLoginCancelType
 	QRCodeLoginSuccessType
+	getSessionType
+	logoutType
 )
 
 // 命令类型
@@ -164,6 +166,8 @@ type wsConn struct {
 	writeMu    sync.Mutex
 	remoteAddr string
 	server     *Server
+	account    *session
+	client     *acLive
 }
 
 // 直播相关信息

@@ -2,7 +2,6 @@ package backend
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -116,11 +115,12 @@ func (ac *acLive) danmuSnapshotJSON(uid int64) string {
 }
 
 type danmuSubscription struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	ready  chan struct{}
-	client *acLive
-	err    error
+	ctx     context.Context
+	cancel  context.CancelFunc
+	ready   chan struct{}
+	account *session
+	client  *acLive
+	err     error
 }
 
 func (server *Server) publishOverlay(subscription *danmuSubscription, message string) {
@@ -140,11 +140,15 @@ func (server *Server) publishOverlay(subscription *danmuSubscription, message st
 	}
 }
 
-func (conn *wsConn) getDanmu(ctx context.Context, cancel context.CancelFunc, acMap *sync.Map, uid int64, reqID string) {
-	subCtx, subCancel := context.WithCancel(ctx)
-	subscription := &danmuSubscription{ctx: subCtx, cancel: subCancel, ready: make(chan struct{})}
+func (conn *wsConn) getDanmu(ctx context.Context, cancel context.CancelFunc, acMap *sync.Map, account *session, uid int64, reqID string) {
+	subCtx, subCancel := context.WithCancel(account.ctx)
+	stop := context.AfterFunc(ctx, subCancel)
+	subscription := &danmuSubscription{ctx: subCtx, cancel: func() { stop(); subCancel() }, ready: make(chan struct{}), account: account}
+	if existing, ok := acMap.Load(uid); ok && existing.(*danmuSubscription).ctx.Err() != nil {
+		acMap.CompareAndDelete(uid, existing)
+	}
 	if existing, loaded := acMap.LoadOrStore(uid, subscription); loaded {
-		subCancel()
+		subscription.cancel()
 		go conn.replyDanmuStart(existing.(*danmuSubscription), uid, reqID)
 		return
 	}
@@ -172,17 +176,12 @@ func (conn *wsConn) replyDanmuStart(subscription *danmuSubscription, uid int64, 
 func (conn *wsConn) runDanmu(subscription *danmuSubscription, cancel context.CancelFunc, acMap *sync.Map, uid int64, reqID string) {
 	defer acMap.CompareAndDelete(uid, subscription)
 	defer subscription.cancel()
-	var ownRoom bool
-	if account, ok := acMap.Load(0); ok {
-		accountClient := account.(*acLive).ac
-		ownRoom = accountClient.GetUserID() == uid
-		client, err := setLiverUIDWithRetry(subscription.ctx, accountClient, uid)
-		subscription.err = err
-		if err == nil {
-			subscription.client = &acLive{conn: conn, ac: client}
-		}
-	} else {
-		subscription.err = errors.New("未登录")
+	accountClient := subscription.account.client
+	ownRoom := accountClient.GetUserID() == uid
+	client, err := setLiverUIDWithRetry(subscription.ctx, accountClient, uid)
+	subscription.err = err
+	if err == nil {
+		subscription.client = &acLive{conn: conn, ac: client}
 	}
 	close(subscription.ready)
 	if !conn.replyDanmuStart(subscription, uid, reqID) {
