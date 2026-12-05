@@ -1479,17 +1479,6 @@ select:focus {
   border-color: var(--accent-deep);
 }
 
-.icon-button.update-available {
-  color: #ffffff;
-  border-color: transparent;
-  background: linear-gradient(135deg, var(--success) 0%, #30b77c 100%);
-  box-shadow: 0 2px 8px rgba(28, 139, 91, 0.24);
-}
-
-.icon-button.pending svg {
-  animation: toast-spin 0.9s linear infinite;
-}
-
 .small-icon {
   width: 26px;
   height: 26px;

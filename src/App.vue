@@ -226,13 +226,12 @@
           </button>
           <button
             class="icon-button"
-            :class="{ 'update-available': updateState.hasUpdate, pending: updateState.checking || updateState.downloading }"
-            :title="updateButtonTitle"
-            :disabled="updateState.checking || updateState.downloading || updateState.installing"
-            @click="manualCheckForUpdate"
+            type="button"
+            title="查看发布版本"
+            aria-label="查看发布版本"
+            @click="openExternalURL('https://github.com/Vescrity/ACFun-Live-Helper/releases')"
           >
-            <Download v-if="updateState.hasUpdate || updateState.downloading || updateState.installing" :size="17" />
-            <CloudDownload v-else :size="17" />
+            <CloudDownload :size="17" />
           </button>
           <div v-if="store.isLoggedIn" class="profile-chip" @click="store.activeTab = 'account'">
             <div class="avatar avatar-sm">
@@ -1740,8 +1739,6 @@ import {
   getLogPath,
   getOverlayBaseUrl,
   broadcastOverlayStyle,
-  checkForUpdate,
-  // downloadAndInstallUpdate, // 当前版本仅支持检查更新，自动下载/安装已停用
   downloadPlaybackToFile,
   getSystemFonts,
   openCoverFile,
@@ -1810,16 +1807,6 @@ const isAlwaysOnTop = ref(true)
 const isMiniWindowProcess = ref(false)
 const isDraggingWindow = ref(false)
 const floatDanmuStarted = ref(false)
-const updateState = reactive({
-  checking: false,
-  downloading: false,
-  installing: false,
-  hasUpdate: false,
-  latestVersion: "",
-  message: "",
-  releaseUrl: "",
-  lastCheckedAt: 0,
-})
 
 watch(floatOpacity, (value) => {
   const opacity = Number.isFinite(Number(value)) ? Math.min(100, Math.max(0, Number(value))) : 72
@@ -2921,22 +2908,6 @@ const qrExpireText = computed(() => {
   return `二维码有效期至 ${new Date(store.qrLogin.expireTime).toLocaleTimeString()}`
 })
 
-const updateButtonTitle = computed(() => {
-  if (updateState.installing) {
-    return "正在启动更新"
-  }
-  if (updateState.downloading) {
-    return "正在下载更新"
-  }
-  if (updateState.checking) {
-    return "正在检查更新"
-  }
-  if (updateState.hasUpdate) {
-    return `发现新版本 ${updateState.latestVersion}，点击重新检查`
-  }
-  return updateState.message || "检查 GitHub 更新"
-})
-
 let refreshTimer = 0
 let tickerTimer = 0
 let diagnosticTimer = 0
@@ -3166,7 +3137,6 @@ onMounted(async () => {
     setSharedTheme(store.ui.theme).catch(() => {})
     await publishFloatRuntimeState()
     floatRuntimeTimer = window.setInterval(publishFloatRuntimeState, 1000)
-    autoCheckForUpdate({ silent: true }).catch(() => {})
   }
 })
 
@@ -3282,54 +3252,6 @@ function showToast(message) {
       toast.value = ""
     }
   }, 3200)
-}
-
-async function autoCheckForUpdate({ silent = true } = {}) {
-  if (isMiniWindowProcess.value || updateState.checking || updateState.downloading || updateState.installing) {
-    return
-  }
-  updateState.checking = true
-  updateState.message = silent ? "正在后台检查更新" : "正在检查更新"
-  try {
-    const info = await checkForUpdate()
-    updateState.lastCheckedAt = Date.now()
-    updateState.hasUpdate = Boolean(info?.hasUpdate)
-    updateState.latestVersion = info?.latestVersion || ""
-    updateState.releaseUrl = info?.releaseUrl || ""
-    updateState.message = info?.message || (updateState.hasUpdate ? "发现新版本" : "当前已是最新版本")
-    if (!silent || updateState.hasUpdate) {
-      showToast(updateState.message)
-    }
-    // 当前版本仅支持检查更新：发现新版本时提示并打开 Releases 页面，不自动下载或安装。
-    // if (info?.hasUpdate && info?.canAutoInstall) {
-    //   updateState.downloading = true
-    //   updateState.message = `正在下载 ${info.latestVersion || "新版本"}`
-    //   showToast(updateState.message)
-    //   const result = await downloadAndInstallUpdate(info)
-    //   updateState.installing = Boolean(result?.willRestart)
-    //   updateState.message = result?.message || "更新已下载，正在重启"
-    //   showToast(updateState.message)
-    if (info?.hasUpdate) {
-      showToast(info.message || "发现新版本，请前往 Releases 页面下载")
-      if (!silent && info.releaseUrl) {
-        await openExternalURL(info.releaseUrl)
-      }
-    }
-  } catch (error) {
-    const message = error?.message || String(error)
-    updateState.message = `更新检查失败：${message}`
-    store.log(updateState.message)
-    if (!silent) {
-      showToast(updateState.message)
-    }
-  } finally {
-    updateState.checking = false
-    updateState.downloading = false
-  }
-}
-
-function manualCheckForUpdate() {
-  autoCheckForUpdate({ silent: false })
 }
 
 function refreshCurrent() {

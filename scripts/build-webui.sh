@@ -110,13 +110,6 @@ if [[ -z "${SKIP_BUILD:-}" ]]; then
 
     mkdir -p "$BUILD_DIR"
 
-    GO_FLAGS=(-trimpath -ldflags="-s -w")
-
-    # 版本信息注入
-    if [[ -n "$VERSION" ]]; then
-        GO_FLAGS=(-trimpath -ldflags="-s -w -X main.version=$VERSION")
-    fi
-
     if [[ -n "$TARGET_OS" ]]; then
         export GOOS="$TARGET_OS"
         echo "   目标 OS:   $GOOS"
@@ -136,7 +129,7 @@ if [[ -z "${SKIP_BUILD:-}" ]]; then
     fi
 
     echo "   编译中..."
-    go build "${GO_FLAGS[@]}" -o "${BUILD_DIR}/${OUTPUT_NAME}" .
+    go build -trimpath -ldflags "-s -w" -o "${BUILD_DIR}/${OUTPUT_NAME}" .
 
     echo "   ✅ 编译完成: ${BUILD_DIR}/${OUTPUT_NAME}"
     ls -lh "${BUILD_DIR}/${OUTPUT_NAME}"

@@ -6,11 +6,7 @@ export function AppendLog(arg1:string):Promise<void>;
 
 export function BroadcastOverlayStyle(arg1:string):Promise<void>;
 
-export function CheckForUpdate():Promise<main.UpdateInfo>;
-
 export function CopyText(arg1:string):Promise<void>;
-
-export function DownloadAndInstallUpdate(arg1:main.UpdateInfo):Promise<main.UpdateInstallResult>;
 
 export function DownloadPlaybackToFile(arg1:string,arg2:string):Promise<string>;
 
