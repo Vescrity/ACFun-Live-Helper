@@ -63,6 +63,16 @@ const (
 )
 
 const (
+	obsStatusType = iota + 500
+	obsConnectType
+	obsDisconnectType
+	obsSyncSourceType
+	obsPushConfigType
+	obsStartType
+	obsStopType
+)
+
+const (
 	getManagerListType = iota + 200
 	addManagerType
 	deleteManagerType

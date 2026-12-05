@@ -31,6 +31,7 @@ func (a *App) startup(ctx context.Context) {
 		if err := a.startOverlayServer(); err != nil {
 			log.Printf("failed to start danmaku overlay server: %v", err)
 		}
+		a.restoreOBS()
 	}
 
 	go a.trackSystemStats()

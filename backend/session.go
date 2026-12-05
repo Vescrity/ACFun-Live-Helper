@@ -13,9 +13,10 @@ import (
 )
 
 type session struct {
-	client *acfundanmu.AcFunLive
-	ctx    context.Context
-	cancel context.CancelFunc
+	client  *acfundanmu.AcFunLive
+	ctx     context.Context
+	cancel  context.CancelFunc
+	obsLive obsLiveOutput
 }
 
 func (s *session) userID() string {
@@ -147,7 +148,16 @@ func (conn *wsConn) handleSessionCommand(ctx context.Context, cancel context.Can
 		reply(ac.getLiveCutInfo(v, reqID))
 	default:
 		if handle, ok := cmdDispatch[kind]; ok {
-			reply(handle(ac, v, reqID))
+			switch {
+			case s.obs != nil && (kind == startLiveType || kind == stopLiveType || kind == getLiveStatusType ||
+				(kind == getUserLiveInfoType && v.GetInt64("data", "userID") == ac.ac.GetUserID())):
+				outputID := s.obs.status().OutputID
+				response := handle(ac, v, reqID)
+				s.observeOBSScene(account, kind, string(v.GetStringBytes("data", "liveID")), outputID, response)
+				reply(response)
+			default:
+				reply(handle(ac, v, reqID))
+			}
 		} else {
 			fail(invalidReqType, "Unknown request type")
 		}

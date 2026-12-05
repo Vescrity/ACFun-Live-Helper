@@ -247,6 +247,9 @@ func (a *App) startBackend() error {
 			}
 			return nil
 		},
+		LoadOBSSettings:   a.loadOBSSettings,
+		SaveOBSConnection: a.saveOBSConnection,
+		OverlayURL:        a.GetOverlayBaseUrl,
 	})
 	if err != nil {
 		return err
@@ -254,6 +257,15 @@ func (a *App) startBackend() error {
 	a.backendServer = server
 	a.backendURL = server.URL()
 	return nil
+}
+
+func (a *App) restoreOBS() {
+	ctx, server := a.ctx, a.backendServer
+	go func() {
+		if err := server.RestoreOBS(ctx); err != nil && !errors.Is(err, context.Canceled) {
+			log.Printf("恢复 OBS 连接失败: %v", err)
+		}
+	}()
 }
 
 func (a *App) stopBackend() {

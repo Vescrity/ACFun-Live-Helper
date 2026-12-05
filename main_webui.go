@@ -46,6 +46,7 @@ func main() {
 	if err := app.startOverlayServer(); err != nil {
 		log.Printf("failed to start danmaku overlay server: %v", err)
 	}
+	app.restoreOBS()
 	defer app.stopOverlayServer(context.Background())
 
 	go app.trackSystemStats()

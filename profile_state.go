@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+
+	"aclivehelper/backend"
 )
 
 type profileState map[string]json.RawMessage
@@ -44,6 +47,12 @@ func (a *App) GetSharedState() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	var password string
+	if raw, ok := state[obsKey("password")]; ok {
+		_ = json.Unmarshal(raw, &password)
+		delete(state, obsKey("password"))
+	}
+	state[obsKey("hasPassword")] = json.RawMessage(strconv.FormatBool(password != ""))
 	data, err := json.Marshal(state)
 	return string(data), err
 }
@@ -90,6 +99,46 @@ func (a *App) PatchSharedState(payload string) error {
 		return err
 	}
 	return replaceProfileFile(filepath.Join(a.profile.dir, "profile-state.json"), data)
+}
+
+func obsKey(field string) string { return `["obs","` + field + `"]` }
+
+func (a *App) loadOBSSettings() (backend.OBSSettings, error) {
+	settings := backend.OBSSettings{SyncSourceOnConnect: true, AutoStartLive: true}
+	a.stateMu.Lock()
+	state, err := a.readProfileState()
+	a.stateMu.Unlock()
+	if err != nil {
+		return settings, err
+	}
+	values := map[string]json.RawMessage{}
+	for _, field := range []string{
+		"enabled", "url", "password", "browserSourceName", "syncBrowserSourceOnConnect",
+		"shouldRestoreConnection", "stopStreamingAfterClose", "autoStartLive",
+	} {
+		if value, ok := state[obsKey(field)]; ok {
+			values[field] = value
+		}
+	}
+	encoded, err := json.Marshal(values)
+	if err != nil {
+		return settings, err
+	}
+	if err := json.Unmarshal(encoded, &settings); err != nil {
+		return settings, fmt.Errorf("读取 OBS 配置失败: %w", err)
+	}
+	return settings, nil
+}
+
+func (a *App) saveOBSConnection(enabled, restore bool) error {
+	patch, err := json.Marshal(profileStatePatch{Set: profileState{
+		obsKey("enabled"):                 json.RawMessage(strconv.FormatBool(enabled)),
+		obsKey("shouldRestoreConnection"): json.RawMessage(strconv.FormatBool(restore)),
+	}})
+	if err != nil {
+		return err
+	}
+	return a.PatchSharedState(string(patch))
 }
 
 func replaceProfileFile(path string, data []byte) error {
