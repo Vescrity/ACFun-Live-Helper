@@ -1741,7 +1741,6 @@ import {
   getBackendURL,
   getLogPath,
   getOverlayBaseUrl,
-  broadcastOverlayStyle,
   downloadPlaybackToFile,
   getSystemFonts,
   importCoverURL,
@@ -2186,7 +2185,10 @@ const addManagerUid = ref("")
 const coverPreviewSrc = ref("")
 const overlayBaseUrl = ref("")
 const logPath = ref("")
-const systemFonts = ref(["Microsoft YaHei", "Noto Sans SC", "Segoe UI", "Arial", "sans-serif"])
+const installedFonts = ref(["Microsoft YaHei", "Noto Sans SC", "Segoe UI", "Arial", "sans-serif"])
+const systemFonts = computed(() => [...new Set([
+  ...installedFonts.value, store.overlay.fontFamily, store.overlay.nameFontFamily, store.overlay.contentFontFamily,
+].filter(Boolean))])
 const previewPlaceholder = { id: 0, nickname: "AcFun用户", content: "这是一条弹幕预览，样式会同步到 OBS 浏览器源。" }
 const previewItems = ref([previewPlaceholder])
 let previewItemSeq = 1
@@ -2630,16 +2632,6 @@ async function loadPreviewConverter() {
 
 watch(() => store.overlay.convertChinese, () => loadPreviewConverter(), { immediate: true })
 
-// 把 overlay 样式实时推到 OBS 浏览器源（同源 SSE），避免每次改字号都要复制 URL 重连。
-let overlayBroadcastTimer = 0
-function pushOverlayStyle() {
-  if (isMiniWindowProcess.value || !overlayBaseUrl.value) return
-  broadcastOverlayStyle(JSON.stringify(store.overlay)).catch((error) => showToast(error.message))
-}
-watch(() => store.overlay, () => {
-  window.clearTimeout(overlayBroadcastTimer)
-  overlayBroadcastTimer = window.setTimeout(pushOverlayStyle, 80)
-}, { deep: true })
 watch(() => store.ui.uiScale, (value) => {
   uiScalePercent.value = Math.round((Number(value) || 1) * 100)
 }, { immediate: true })
@@ -2998,7 +2990,6 @@ onMounted(async () => {
   window.addEventListener("resize", updateExtremeNarrowSidebar)
   await initializeNativeRuntime()
   await store.loadFromBackend()
-  pushOverlayStyle()
   const refreshOBS = () => store.refreshObsStatus().catch(() => {})
   refreshOBS()
   obsStatusTimer = window.setInterval(refreshOBS, 2000)
@@ -3046,24 +3037,7 @@ async function initializeNativeRuntime() {
   ])
   getSystemFonts().then((fonts) => {
     if (Array.isArray(fonts) && fonts.length) {
-      systemFonts.value = fonts
-      const fallback = fonts.includes("Microsoft YaHei") ? "Microsoft YaHei" : fonts[0]
-      let dirty = false
-      if (!fonts.includes(store.overlay.fontFamily)) {
-        store.overlay.fontFamily = fallback
-        dirty = true
-      }
-      if (!fonts.includes(store.overlay.nameFontFamily)) {
-        store.overlay.nameFontFamily = store.overlay.fontFamily
-        dirty = true
-      }
-      if (!fonts.includes(store.overlay.contentFontFamily)) {
-        store.overlay.contentFontFamily = store.overlay.fontFamily
-        dirty = true
-      }
-      if (dirty) {
-        store.persist()
-      }
+      installedFonts.value = fonts
     }
   }).catch(() => {})
 

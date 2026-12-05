@@ -51,7 +51,7 @@ func backendOnlyStateField(root string) bool {
 	}
 }
 
-func validateSharedKey(key string) error {
+func validateSharedSetting(key string, value json.RawMessage) error {
 	var path []string
 	if err := json.Unmarshal([]byte(key), &path); err != nil || len(path) < 1 || len(path) > 2 {
 		return errors.New("配置字段格式错误")
@@ -62,6 +62,15 @@ func validateSharedKey(key string) error {
 	for _, part := range path {
 		if part == "" || part == "__proto__" || part == "constructor" || part == "prototype" {
 			return errors.New("无效的配置字段")
+		}
+	}
+	if path[0] == "overlay" {
+		if len(path) != 2 || key != overlayKey(path[1]) {
+			return errors.New("弹幕源样式字段格式错误")
+		}
+		rule, exists := overlayFields[path[1]]
+		if !exists || (value != nil && !rule.accepts(value)) {
+			return fmt.Errorf("无效的弹幕源样式：%s", path[1])
 		}
 	}
 	return nil
@@ -95,13 +104,13 @@ func (a *App) PatchSharedState(payload string) error {
 	if err := json.Unmarshal([]byte(payload), &patch); err != nil {
 		return err
 	}
-	for key := range patch.Set {
-		if err := validateSharedKey(key); err != nil {
+	for key, value := range patch.Set {
+		if err := validateSharedSetting(key, value); err != nil {
 			return err
 		}
 	}
 	for _, key := range patch.Remove {
-		if err := validateSharedKey(key); err != nil {
+		if err := validateSharedSetting(key, nil); err != nil {
 			return err
 		}
 	}
@@ -124,7 +133,11 @@ func (a *App) PatchSharedState(payload string) error {
 	if err != nil {
 		return err
 	}
-	return replaceProfileFile(filepath.Join(a.profile.dir, "profile-state.json"), data)
+	if err := replaceProfileFile(filepath.Join(a.profile.dir, "profile-state.json"), data); err != nil {
+		return err
+	}
+	a.overlay.setStyle(overlayStyleSnapshot(state))
+	return nil
 }
 
 func obsKey(field string) string { return `["obs","` + field + `"]` }

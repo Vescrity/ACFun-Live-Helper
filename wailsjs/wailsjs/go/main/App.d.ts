@@ -4,8 +4,6 @@ import {main} from '../models';
 
 export function AppendLog(arg1:string):Promise<void>;
 
-export function BroadcastOverlayStyle(arg1:string):Promise<void>;
-
 export function CopyText(arg1:string):Promise<void>;
 
 export function DownloadPlaybackToFile(arg1:string,arg2:string,arg3:string):Promise<string>;
