@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"mime"
@@ -34,6 +35,7 @@ type App struct {
 	logFile       *os.File
 	logPath       string
 	logMu         sync.Mutex
+	logClosed     bool
 	sysStatsMu    sync.Mutex
 	cpuPercent    float64
 	memPercent    float64
@@ -65,6 +67,9 @@ func (a *App) setupLogFile() error {
 	a.logMu.Lock()
 	defer a.logMu.Unlock()
 
+	if a.logClosed {
+		return errors.New("日志文件已关闭")
+	}
 	if a.logFile != nil {
 		return nil
 	}
@@ -77,12 +82,13 @@ func (a *App) setupLogFile() error {
 	if a.isMini {
 		name = "mini.log"
 	}
-	a.logPath = filepath.Join(logDir, name)
-	f, err := os.OpenFile(a.logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	path := filepath.Join(logDir, name)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
 	a.logFile = f
+	a.logPath = path
 	log.SetOutput(io.MultiWriter(f, os.Stderr))
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 	return nil
@@ -91,6 +97,7 @@ func (a *App) setupLogFile() error {
 func (a *App) closeLogFile() {
 	a.logMu.Lock()
 	defer a.logMu.Unlock()
+	a.logClosed = true
 	if a.logFile != nil {
 		log.SetOutput(os.Stderr)
 		_ = a.logFile.Close()
@@ -99,13 +106,16 @@ func (a *App) closeLogFile() {
 }
 
 // GetLogPath 返回日志文件绝对路径。
-func (a *App) GetLogPath() string {
-	if a.logPath == "" {
-		if err := a.setupLogFile(); err != nil {
-			log.Printf("failed to setup log file: %v", err)
-		}
+func (a *App) GetLogPath() (string, error) {
+	if err := a.setupLogFile(); err != nil {
+		return "", err
 	}
-	return a.logPath
+	a.logMu.Lock()
+	defer a.logMu.Unlock()
+	if a.logFile == nil {
+		return "", errors.New("日志文件已关闭")
+	}
+	return a.logPath, nil
 }
 
 // AppendLog 写一行前端日志到同一个日志文件。
@@ -114,28 +124,42 @@ func (a *App) AppendLog(message string) error {
 	if text == "" {
 		return nil
 	}
-	if a.logPath == "" || a.logFile == nil {
-		if err := a.setupLogFile(); err != nil {
-			return err
-		}
+	if err := a.setupLogFile(); err != nil {
+		return err
 	}
-	log.Printf("[frontend] %s", text)
-	return nil
+	a.logMu.Lock()
+	defer a.logMu.Unlock()
+	if a.logFile == nil {
+		return errors.New("日志文件已关闭")
+	}
+	text = strings.NewReplacer("\r", " ", "\n", " ").Replace(text)
+	_, err := fmt.Fprintf(a.logFile, "%s [frontend] %s\n", time.Now().Format("2006/01/02 15:04:05.000000"), text)
+	return err
 }
 
 // OpenLogFolder 在文件管理器中打开日志文件夹。
 func (a *App) OpenLogFolder() error {
-	if a.logPath == "" {
-		return errors.New("log file is not available")
+	path, err := a.GetLogPath()
+	if err != nil {
+		return err
 	}
-	folder := filepath.Dir(a.logPath)
-	if runtime.GOOS == "windows" {
-		return exec.Command("explorer", folder).Start()
+	folder := filepath.Dir(path)
+	switch runtime.GOOS {
+	case "windows":
+		return startDesktopProcess(exec.Command("explorer", folder))
+	case "darwin":
+		return startDesktopProcess(exec.Command("open", folder))
+	default:
+		return startDesktopProcess(exec.Command("xdg-open", folder))
 	}
-	if runtime.GOOS == "darwin" {
-		return exec.Command("open", folder).Start()
+}
+
+func startDesktopProcess(cmd *exec.Cmd) error {
+	if err := cmd.Start(); err != nil {
+		return err
 	}
-	return exec.Command("xdg-open", folder).Start()
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
 func (a *App) GetBackendURL() string {

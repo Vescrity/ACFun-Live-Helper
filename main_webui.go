@@ -119,10 +119,9 @@ func openBrowser(url string) {
 	case "darwin":
 		cmd = exec.Command("open", url)
 	default:
-		// Linux: try xdg-open, then sensible-browser, then www-browser
 		cmd = exec.Command("xdg-open", url)
 	}
-	if err := cmd.Start(); err != nil {
+	if err := startDesktopProcess(cmd); err != nil {
 		log.Printf("failed to open browser: %v; please open %s manually", err, url)
 	}
 }

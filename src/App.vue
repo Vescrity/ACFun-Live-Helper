@@ -233,7 +233,7 @@
             type="button"
             title="查看发布版本"
             aria-label="查看发布版本"
-            @click="openExternalURL('https://github.com/Vescrity/ACFun-Live-Helper/releases')"
+             @click="run(() => openExternalURL('https://github.com/Vescrity/ACFun-Live-Helper/releases'))"
           >
             <CloudDownload :size="17" />
           </button>
@@ -1837,7 +1837,7 @@ watch(floatScale, (value) => {
       showFloatScaleHud.value = false
     }, 1200)
   }
-  if (!floatDanmakuActive.value || !isMiniWindowProcess.value) return
+  if (!nativeFloatWindow || !floatDanmakuActive.value || !isMiniWindowProcess.value) return
   if (floatScaleResizeRaf) cancelAnimationFrame(floatScaleResizeRaf)
   floatScaleResizeRaf = requestAnimationFrame(() => {
     floatScaleResizeRaf = 0
@@ -2027,13 +2027,7 @@ watch(floatDanmakuActive, (val) => {
 }, { immediate: true })
 
 async function enterFloatDanmakuMode() {
-  try {
-    await launchMiniWindow()
-    showToast(nativeFloatWindow ? "已打开置顶弹幕窗" : "已打开弹幕页")
-  } catch (err) {
-    console.error("启动悬浮窗口进程失败:", err)
-    showToast("拉起悬浮窗失败")
-  }
+  await run(launchMiniWindow, nativeFloatWindow ? "已请求打开置顶弹幕窗" : "已请求打开弹幕页")
 }
 
 function exitFloatDanmakuMode() {
@@ -2460,7 +2454,7 @@ async function openPlayback(item) {
     showToast("该场没有回放可用")
     return
   }
-  run(() => openExternalURL(target), "已打开录播链接")
+  run(() => openExternalURL(target), "已请求打开录播链接")
 }
 
 function openLiveCut() {
@@ -2468,7 +2462,7 @@ function openLiveCut() {
   if (!target) {
     return
   }
-  run(() => openExternalURL(target), "已打开剪辑页面")
+  run(() => openExternalURL(target), "已请求打开剪辑页面")
 }
 
 const downloadBusy = reactive({})
@@ -2896,7 +2890,7 @@ const loadTTSVoices = async () => {
     const list = await getTTSVoices()
     systemVoices.value = list
   } catch (e) {
-    console.error("[TTS] 加载TTS语音包失败:", e)
+    showToast(`语音列表加载失败：${e?.message || e}`)
   }
 }
 
@@ -2993,7 +2987,9 @@ onMounted(async () => {
   const refreshOBS = () => store.refreshObsStatus().catch(() => {})
   refreshOBS()
   obsStatusTimer = window.setInterval(refreshOBS, 2000)
-  await store.restoreSession().catch((error) => showToast(`恢复会话失败：${error.message}`))
+  if (store.backendUrl) {
+    await store.restoreSession().catch((error) => showToast(`恢复会话失败：${error.message}`))
+  }
   refreshTimer = window.setInterval(() => {
     if (store.isLoggedIn) {
       store.loadRoom()
@@ -3041,8 +3037,11 @@ async function initializeNativeRuntime() {
     }
   }).catch(() => {})
 
-  if (backendUrlResult.status === "fulfilled" && backendUrlResult.value) {
+  if (backendUrlResult.status === "fulfilled") {
     store.backendUrl = backendUrlResult.value
+  } else {
+    store.lastError = `内嵌后端不可用：${backendUrlResult.reason?.message || backendUrlResult.reason}`
+    showToast(store.lastError)
   }
 
   if (overlayUrlResult.status === "fulfilled") {
@@ -3052,7 +3051,10 @@ async function initializeNativeRuntime() {
   }
 
   if (logPathResult.status === "fulfilled") {
-    logPath.value = logPathResult.value || ""
+    logPath.value = logPathResult.value
+  } else {
+    logPath.value = ""
+    console.warn("日志文件不可用：", logPathResult.reason)
   }
 }
 
@@ -3155,7 +3157,7 @@ function openLiveRoom() {
     return
   }
   const url = `https://live.acfun.cn/live/${store.userId}`
-  run(() => openExternalURL(url), "已打开网页直播间")
+  run(() => openExternalURL(url), "已请求打开网页直播间")
 }
 
 function selectCoverHistory(file) {
@@ -3391,16 +3393,11 @@ async function copy(text) {
   if (!text) {
     return
   }
-  await copyText(text)
-  showToast("已复制")
+  await run(() => copyText(text), "已复制")
 }
 
 async function openLogs() {
-  try {
-    await openLogFolder()
-  } catch (error) {
-    store.log(`打开日志文件夹失败: ${error.message || error}`)
-  }
+  await run(openLogFolder, "已请求打开日志文件夹")
 }
 
 function formatTime(value) {

@@ -38,13 +38,7 @@ func registerWebPlayback(mux *http.ServeMux, app *App) func() {
 }
 
 func (p *webPlayback) prepare(w http.ResponseWriter, r *http.Request) {
-	if !isLocalWebUIOrigin(r) {
-		http.Error(w, "仅支持从本机助手下载录播", http.StatusForbidden)
-		return
-	}
-	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" {
-		http.Error(w, "需要 JSON 请求", http.StatusUnsupportedMediaType)
+	if !requireJSON(w, r) {
 		return
 	}
 	var request struct {
@@ -149,7 +143,7 @@ func (p *webPlayback) close() {
 }
 
 func (p *webPlayback) serve(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet || !isLocalWebUIOrigin(r) {
+	if r.Method != http.MethodGet {
 		http.NotFound(w, r)
 		return
 	}
