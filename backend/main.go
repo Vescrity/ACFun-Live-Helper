@@ -344,7 +344,7 @@ func (server *Server) wsHandler(w http.ResponseWriter, r *http.Request) {
 				conn.debug("getDanmu: liverUID not exist or less than 1")
 				go conn.send(fmt.Sprintf(respErrJSON, getDanmuType, quote(reqID), invalidReqData, quote("liverUID not exist or less than 1")))
 			} else {
-				go conn.getDanmu(ctx, cancel, acMap, uid, reqID)
+				conn.getDanmu(ctx, cancel, acMap, uid, reqID)
 			}
 			pool.Put(p)
 		case stopDanmuType:
@@ -353,7 +353,7 @@ func (server *Server) wsHandler(w http.ResponseWriter, r *http.Request) {
 				conn.debug("stopDanmu: liverUID not exist or less than 1")
 				go conn.send(fmt.Sprintf(respErrJSON, stopDanmuType, quote(reqID), invalidReqData, quote("liverUID not exist or less than 1")))
 			} else {
-				go conn.stopDanmu(acMap, uid, reqID)
+				go conn.send(stopDanmu(acMap, uid, reqID))
 			}
 			pool.Put(p)
 		case getLiveCutInfoType:
@@ -371,9 +371,14 @@ func (server *Server) wsHandler(w http.ResponseWriter, r *http.Request) {
 				commentAC := ac
 				uid := v.GetInt64("data", "liverUID")
 				if uid > 0 {
-					if aci, ok := acMap.Load(uid); ok {
-						if roomAC, ok := aci.(*acLive); ok && roomAC != nil && roomAC.ac != nil {
-							commentAC = roomAC
+					if entry, ok := acMap.Load(uid); ok {
+						subscription := entry.(*danmuSubscription)
+						select {
+						case <-subscription.ready:
+							if subscription.client != nil && subscription.ctx.Err() == nil {
+								commentAC = subscription.client
+							}
+						default:
 						}
 					}
 				}

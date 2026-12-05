@@ -1,7 +1,6 @@
 package backend
 
 import (
-	"context"
 	"strconv"
 	"sync"
 	"time"
@@ -170,7 +169,6 @@ type wsConn struct {
 type acLive struct {
 	conn             *wsConn
 	ac               *acfundanmu.AcFunLive
-	cancel           context.CancelFunc
 	visitorToken     string
 	visitorTokenTime time.Time
 	stateMu          sync.RWMutex

@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -13,10 +14,13 @@ import (
 
 // setLiverUIDWithRetry retries on transient upstream fasthttp connection errors
 // (AcFun servers occasionally close idle keep-alive conns).
-func setLiverUIDWithRetry(ac *acfundanmu.AcFunLive, uid int64) (*acfundanmu.AcFunLive, error) {
+func setLiverUIDWithRetry(ctx context.Context, ac *acfundanmu.AcFunLive, uid int64) (*acfundanmu.AcFunLive, error) {
 	const maxAttempts = 7
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		newAC, err := ac.SetLiverUID(uid)
 		if err == nil {
 			return newAC, nil
@@ -27,7 +31,11 @@ func setLiverUIDWithRetry(ac *acfundanmu.AcFunLive, uid int64) (*acfundanmu.AcFu
 			return nil, err
 		}
 		if attempt < maxAttempts-1 {
-			time.Sleep(time.Duration(500*(attempt+1)) * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Duration(500*(attempt+1)) * time.Millisecond):
+			}
 		}
 	}
 	return nil, lastErr
@@ -72,11 +80,7 @@ func (ac *acLive) cacheBananaCount(count string) {
 	ac.bananaCount = count
 }
 
-func (ac *acLive) danmuSnapshotJSON(uid int64, streamInfo *acfundanmu.StreamInfo) string {
-	if streamInfo == nil && ac.ac != nil {
-		streamInfo = ac.ac.GetStreamInfo()
-	}
-
+func (ac *acLive) danmuSnapshotJSON(uid int64) string {
 	type liveState struct {
 		AllBananaCount string                  `json:"allBananaCount,omitempty"`
 		DisplayInfo    *acfundanmu.DisplayInfo `json:"displayInfo,omitempty"`
@@ -99,7 +103,7 @@ func (ac *acLive) danmuSnapshotJSON(uid int64, streamInfo *acfundanmu.StreamInfo
 
 	resp := snapshot{
 		LiverUID:   uid,
-		StreamInfo: streamInfo,
+		StreamInfo: ac.ac.GetStreamInfo(),
 	}
 	if state.AllBananaCount != "" || state.DisplayInfo != nil {
 		resp.LiveInfo = &state
@@ -111,30 +115,60 @@ func (ac *acLive) danmuSnapshotJSON(uid int64, streamInfo *acfundanmu.StreamInfo
 	return string(data)
 }
 
-// 获取弹幕
-func (conn *wsConn) getDanmu(ctx context.Context, cancel context.CancelFunc, acMap *sync.Map, uid int64, reqID string) {
-	ac := new(acLive)
-	if aci, ok := acMap.Load(uid); ok {
-		_ = conn.send(fmt.Sprintf(respJSON, getDanmuType, quote(reqID), aci.(*acLive).danmuSnapshotJSON(uid, nil)))
-		return
-	}
-	acMap.Store(uid, ac)
-	defer acMap.Delete(uid)
-	aci, _ := acMap.Load(0)
+type danmuSubscription struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	ready  chan struct{}
+	client *acLive
+	err    error
+}
 
-	newAC, err := setLiverUIDWithRetry(aci.(*acLive).ac, uid)
+func (conn *wsConn) getDanmu(ctx context.Context, cancel context.CancelFunc, acMap *sync.Map, uid int64, reqID string) {
+	subCtx, subCancel := context.WithCancel(ctx)
+	subscription := &danmuSubscription{ctx: subCtx, cancel: subCancel, ready: make(chan struct{})}
+	if existing, loaded := acMap.LoadOrStore(uid, subscription); loaded {
+		subCancel()
+		go conn.replyDanmuStart(existing.(*danmuSubscription), uid, reqID)
+		return
+	}
+	go conn.runDanmu(subscription, cancel, acMap, uid, reqID)
+}
+
+func (conn *wsConn) replyDanmuStart(subscription *danmuSubscription, uid int64, reqID string) bool {
+	select {
+	case <-subscription.ctx.Done():
+		_ = conn.send(fmt.Sprintf(respErrJSON, getDanmuType, quote(reqID), reqHandleErr, quote("弹幕订阅已停止")))
+		return false
+	case <-subscription.ready:
+	}
+	err := subscription.err
+	if err == nil {
+		err = subscription.ctx.Err()
+	}
 	if err != nil {
-		conn.debug("getDanmu(): call SetLiverUID() error: %v", err)
 		_ = conn.send(fmt.Sprintf(respErrJSON, getDanmuType, quote(reqID), reqHandleErr, quote(err.Error())))
+		return false
+	}
+	return conn.send(fmt.Sprintf(respJSON, getDanmuType, quote(reqID), subscription.client.danmuSnapshotJSON(uid))) == nil
+}
+
+func (conn *wsConn) runDanmu(subscription *danmuSubscription, cancel context.CancelFunc, acMap *sync.Map, uid int64, reqID string) {
+	defer acMap.CompareAndDelete(uid, subscription)
+	defer subscription.cancel()
+	if account, ok := acMap.Load(0); ok {
+		client, err := setLiverUIDWithRetry(subscription.ctx, account.(*acLive).ac, uid)
+		subscription.err = err
+		if err == nil {
+			subscription.client = &acLive{conn: conn, ac: client}
+		}
+	} else {
+		subscription.err = errors.New("未登录")
+	}
+	close(subscription.ready)
+	if !conn.replyDanmuStart(subscription, uid, reqID) {
 		return
 	}
-	ac.conn = conn
-	ac.ac = newAC
-	info := ac.ac.GetStreamInfo()
-	err = conn.send(fmt.Sprintf(respJSON, getDanmuType, quote(reqID), ac.danmuSnapshotJSON(uid, info)))
-	if err != nil {
-		return
-	}
+	ac := subscription.client
 
 	errCh := make(chan error, 100)
 	likeInfo, err := ac.ac.GetUserLiveInfo(uid)
@@ -286,21 +320,6 @@ func (conn *wsConn) getDanmu(ctx context.Context, cancel context.CancelFunc, acM
 		}
 	})
 
-	ac.ac.OnDanmuStop(func(ac *acfundanmu.AcFunLive, err error) {
-		if err == nil {
-			e := conn.send(fmt.Sprintf(danmuNoDataJSON, uid, danmuStopType))
-			if e != nil {
-				errCh <- e
-			}
-		} else {
-			msg := fmt.Sprintf(`{"error":%s}`, quote(err.Error()))
-			e := conn.send(fmt.Sprintf(danmuJSON, uid, danmuStopErrType, msg))
-			if e != nil {
-				errCh <- e
-			}
-		}
-	})
-
 	ac.ac.OnBananaCount(func(ac *acfundanmu.AcFunLive, allBananaCount string) {
 		conn.debug("OnBananaCount(): allBananaCount=%s", allBananaCount)
 		data := fmt.Sprintf(`{"bananaCount":%s}`, quote(allBananaCount))
@@ -431,28 +450,34 @@ func (conn *wsConn) getDanmu(ctx context.Context, cancel context.CancelFunc, acM
 		}
 	})
 
-	danmuCtx, danmuCancel := context.WithCancel(ctx)
-	defer danmuCancel()
-	ac.cancel = danmuCancel
-	danmuCh := ac.ac.StartDanmu(danmuCtx, true)
+	if subscription.ctx.Err() != nil {
+		return
+	}
+	danmuCh := ac.ac.StartDanmu(subscription.ctx, true)
 	conn.debug("Start getting liver(%d) danmu", uid)
 	defer conn.debug("Stop getting liver(%d) danmu", uid)
 	select {
-	case <-danmuCh:
+	case err := <-danmuCh:
+		if !acMap.CompareAndDelete(uid, subscription) || subscription.ctx.Err() != nil {
+			return
+		}
+		if err == nil {
+			_ = conn.send(fmt.Sprintf(danmuNoDataJSON, uid, danmuStopType))
+		} else {
+			msg := fmt.Sprintf(`{"error":%s}`, quote(err.Error()))
+			_ = conn.send(fmt.Sprintf(danmuJSON, uid, danmuStopErrType, msg))
+		}
+	case <-subscription.ctx.Done():
 	case <-errCh:
 		cancel()
 	}
 }
 
-// 停止获取弹幕
-func (conn *wsConn) stopDanmu(acMap *sync.Map, uid int64, reqID string) {
-	aci, ok := acMap.Load(uid)
+func stopDanmu(acMap *sync.Map, uid int64, reqID string) string {
+	entry, ok := acMap.LoadAndDelete(uid)
 	if !ok {
-		conn.debug("Not getting liver(%d) danmu", uid)
-		_ = conn.send(fmt.Sprintf(respErrJSON, stopDanmuType, quote(reqID), reqHandleErr, quote(fmt.Sprintf("Not getting liver(%d) danmu", uid))))
-		return
+		return fmt.Sprintf(respErrJSON, stopDanmuType, quote(reqID), reqHandleErr, quote(fmt.Sprintf("Not getting liver(%d) danmu", uid)))
 	}
-	ac := aci.(*acLive)
-	ac.cancel()
-	_ = conn.send(fmt.Sprintf(respJSON, stopDanmuType, quote(reqID), fmt.Sprintf(`{"liverUID":%d}`, uid)))
+	entry.(*danmuSubscription).cancel()
+	return fmt.Sprintf(respJSON, stopDanmuType, quote(reqID), fmt.Sprintf(`{"liverUID":%d}`, uid))
 }
