@@ -7,14 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 type playbackDownload struct {
@@ -36,7 +33,7 @@ func (a *App) openPlayback(ctx context.Context, userID, liveID, suggestedName st
 	if info == nil || (info.URL == "" && info.BackupURL == "") {
 		return nil, errors.New("该场没有可下载的录播")
 	}
-	client := newPlaybackHTTPClient()
+	client := newPublicMediaClient()
 	for index, source := range []string{info.URL, info.BackupURL} {
 		if source == "" || (index != 0 && source == info.URL) {
 			continue
@@ -52,7 +49,7 @@ func (a *App) openPlayback(ctx context.Context, userID, liveID, suggestedName st
 }
 
 func readPlayback(ctx context.Context, client *http.Client, source, suggestedName string) (*playbackDownload, error) {
-	resp, err := playbackGet(ctx, client, source)
+	resp, err := getPublicMedia(ctx, client, source)
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +142,7 @@ func (p *playbackDownload) writeTo(ctx context.Context, output io.Writer) error 
 }
 
 func (p *playbackDownload) copySegment(ctx context.Context, output io.Writer, source string) error {
-	resp, err := playbackGet(ctx, p.client, source)
+	resp, err := getPublicMedia(ctx, p.client, source)
 	if err != nil {
 		return err
 	}
@@ -163,109 +160,6 @@ func isMediaPlaylist(resp *http.Response, preview []byte) bool {
 	return strings.HasSuffix(strings.ToLower(resp.Request.URL.Path), ".m3u8") ||
 		strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "mpegurl") ||
 		bytes.HasPrefix(bytes.TrimSpace(preview), []byte("#EXTM3U"))
-}
-
-func newPlaybackHTTPClient() *http.Client {
-	return &http.Client{
-		Transport: &http.Transport{
-			DialContext:           dialPlaybackHost,
-			TLSHandshakeTimeout:   10 * time.Second,
-			ResponseHeaderTimeout: 60 * time.Second,
-			IdleConnTimeout:       30 * time.Second,
-		},
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return errors.New("录播地址重定向过多")
-			}
-			return checkPlaybackURL(req.URL)
-		},
-	}
-}
-
-func checkPlaybackURL(target *url.URL) error {
-	port := target.Port()
-	if (target.Scheme != "https" && target.Scheme != "http") ||
-		target.User != nil || target.Hostname() == "" || (port != "" && port != "443" && port != "80") {
-		return errors.New("录播地址不是受支持的 HTTP(S) 地址")
-	}
-	return nil
-}
-
-var nonPublicMediaRanges = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-}
-
-var globalIPv6 = netip.MustParsePrefix("2000::/3")
-
-type playbackConn struct{ net.Conn }
-
-func (conn playbackConn) Read(data []byte) (int, error) {
-	if err := conn.SetReadDeadline(time.Now().Add(90 * time.Second)); err != nil {
-		return 0, err
-	}
-	return conn.Conn.Read(data)
-}
-
-func dialPlaybackHost(ctx context.Context, network, address string) (net.Conn, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	host, port, err := net.SplitHostPort(address)
-	if err != nil {
-		return nil, err
-	}
-	addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-	if err != nil {
-		return nil, err
-	}
-	var lastErr error = errors.New("录播地址未解析到公网")
-	for _, addr := range addresses {
-		addr = addr.Unmap()
-		if !addr.IsGlobalUnicast() || addr.IsPrivate() || (addr.Is6() && !globalIPv6.Contains(addr)) {
-			continue
-		}
-		blocked := false
-		for _, prefix := range nonPublicMediaRanges {
-			blocked = blocked || prefix.Contains(addr)
-		}
-		if blocked {
-			continue
-		}
-		dialer := net.Dialer{Timeout: 5 * time.Second}
-		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(addr.String(), port))
-		if err == nil {
-			return playbackConn{conn}, nil
-		}
-		lastErr = err
-	}
-	return nil, lastErr
-}
-
-func playbackGet(ctx context.Context, client *http.Client, rawURL string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, errors.New("录播地址无效")
-	}
-	if err := checkPlaybackURL(req.URL); err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (ACFunLiveHelper)")
-	resp, err := client.Do(req)
-	if err != nil {
-		var requestErr *url.Error
-		if errors.As(err, &requestErr) {
-			err = requestErr.Err
-		}
-		return nil, fmt.Errorf("请求录播失败: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		_ = resp.Body.Close()
-		return nil, fmt.Errorf("录播服务器返回 HTTP %d", resp.StatusCode)
-	}
-	return resp, nil
 }
 
 func parseM3U8Segments(reader io.Reader, base *url.URL) ([]string, error) {

@@ -41,6 +41,7 @@ type Options struct {
 	OverlayURL        func() (string, error)
 	LoadLiveJournal   func(int64) (LiveJournalData, error)
 	SaveLiveJournal   func(int64, LiveJournalData) error
+	PrepareCover      func(context.Context, CoverSelection) (string, func(), error)
 }
 
 // newAcFunLiveWithRetry wraps acfundanmu.NewAcFunLive with a few quick retries
@@ -91,6 +92,7 @@ type Server struct {
 	view            roomFeed
 	journal         liveJournal
 	summaryLookup   func(*session, string) (*acfundanmu.Summary, error)
+	resolveCover    func(context.Context, CoverSelection) (string, func(), error)
 }
 
 // Start binds the loopback listener before returning the server to the caller.
@@ -120,6 +122,7 @@ func Start(opts Options) (*Server, error) {
 		loadCredential: opts.LoadCredential,
 		saveCredential: opts.SaveCredential,
 		obs:            newOBSController(opts),
+		resolveCover:   opts.PrepareCover,
 		journal: liveJournal{
 			accounts: make(map[int64]*journalAccount), load: opts.LoadLiveJournal, save: opts.SaveLiveJournal,
 		},

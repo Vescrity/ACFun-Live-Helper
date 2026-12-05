@@ -71,22 +71,30 @@ export async function saveAppState(patch) {
 export async function openCoverFile() {
   const app = wailsApp()
   if (app && app.OpenCoverFile) return app.OpenCoverFile()
-  // WebUI: 用浏览器原生文件选择
-  return triggerFileInput('image/jpeg,image/png,image/webp,image/gif')
+  const file = await triggerFileInput('image/jpeg,image/png,image/webp,image/gif')
+  return file ? importWebCover(file, 'application/octet-stream') : ""
 }
 
-export async function readCoverFile(filePath) {
+export async function readCoverFile(ref) {
   const app = wailsApp()
-  if (app && app.ReadCoverFile) return app.ReadCoverFile(filePath)
-  const data = await apiGet(`/cover/read?path=${encodeURIComponent(filePath)}`)
-  return data?.dataUrl ?? ""
+  if (app && app.ReadCoverFile) return app.ReadCoverFile(ref)
+  return `/api/cover/${encodeURIComponent(ref)}`
 }
 
-export async function saveCoverImage(dataUrl) {
+export async function importCoverURL(url) {
   const app = wailsApp()
-  if (app && app.SaveCoverImage) return app.SaveCoverImage(dataUrl)
-  const data = await apiPostJSON('/cover/save', dataUrl)
-  return data?.path ?? dataUrl
+  if (app && app.ImportCoverURL) return app.ImportCoverURL(url)
+  return importWebCover(JSON.stringify({ url }), 'application/json')
+}
+
+async function importWebCover(body, contentType) {
+  const response = await fetch('/api/cover/import', {
+    method: 'POST', headers: { 'Content-Type': contentType }, body,
+  })
+  if (!response.ok) throw new Error((await response.text()).trim() || '导入封面失败')
+  const { ref } = await response.json()
+  if (!ref) throw new Error('导入封面未返回图片标识')
+  return ref
 }
 
 export async function copyText(text) {
@@ -278,13 +286,8 @@ function triggerFileInput(accept) {
     const input = document.createElement('input')
     input.type = 'file'
     input.accept = accept
-    input.onchange = () => {
-      const file = input.files?.[0]
-      if (!file) { resolve(""); return }
-      const reader = new FileReader()
-      reader.onload = () => resolve(reader.result)
-      reader.readAsDataURL(file)
-    }
+    input.addEventListener('change', () => resolve(input.files?.[0] ?? null), { once: true })
+    input.addEventListener('cancel', () => resolve(null), { once: true })
     input.click()
   })
 }

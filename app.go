@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -155,59 +154,6 @@ func (a *App) OpenLogFolder() error {
 	return exec.Command("xdg-open", folder).Start()
 }
 
-// ========== 共享业务逻辑：封面图 ==========
-
-func (a *App) ReadCoverFile(filePath string) (string, error) {
-	resolvedPath, err := filepath.Abs(strings.TrimSpace(filePath))
-	if err != nil {
-		return "", err
-	}
-	if resolvedPath == "" {
-		return "", nil
-	}
-
-	content, err := os.ReadFile(resolvedPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return "", nil
-		}
-		return "", err
-	}
-
-	mimeType := mime.TypeByExtension(strings.ToLower(filepath.Ext(resolvedPath)))
-	if mimeType == "" {
-		mimeType = "application/octet-stream"
-	}
-
-	return fmt.Sprintf("data:%s;base64,%s", mimeType, base64.StdEncoding.EncodeToString(content)), nil
-}
-
-func (a *App) SaveCoverImage(dataURL string) (string, error) {
-	mimeType, payload, ok := strings.Cut(strings.TrimSpace(dataURL), ";base64,")
-	if !ok || !strings.HasPrefix(mimeType, "data:image/") {
-		return "", errors.New("invalid cover image data")
-	}
-
-	content, err := base64.StdEncoding.DecodeString(payload)
-	if err != nil {
-		return "", err
-	}
-
-	ext := imageExtension(strings.TrimPrefix(mimeType, "data:"))
-
-	coverDir := filepath.Join(a.profile.dir, "covers")
-	if err := os.MkdirAll(coverDir, 0o700); err != nil {
-		return "", err
-	}
-
-	filePath := filepath.Join(coverDir, fmt.Sprintf("cover-%d%s", time.Now().UnixMilli(), ext))
-	if err := os.WriteFile(filePath, content, 0o600); err != nil {
-		return "", err
-	}
-
-	return filePath, nil
-}
-
 func (a *App) GetBackendURL() string {
 	return a.backendURL
 }
@@ -240,6 +186,7 @@ func (a *App) startBackend() error {
 		OverlayURL:        a.GetOverlayBaseUrl,
 		LoadLiveJournal:   a.loadLiveJournal,
 		SaveLiveJournal:   a.saveLiveJournal,
+		PrepareCover:      a.prepareCover,
 	})
 	if err != nil {
 		return err
@@ -490,21 +437,6 @@ func (a *App) GetSystemFonts() []string {
 }
 
 // ========== 工具函数 ==========
-
-func imageExtension(mimeType string) string {
-	switch strings.ToLower(mimeType) {
-	case "image/jpeg":
-		return ".jpg"
-	case "image/png":
-		return ".png"
-	case "image/webp":
-		return ".webp"
-	case "image/gif":
-		return ".gif"
-	default:
-		return ".png"
-	}
-}
 
 func contentType(assetPath string) string {
 	mimeType := mime.TypeByExtension(filepath.Ext(assetPath))

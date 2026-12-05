@@ -37,19 +37,8 @@ func registerWebPlayback(mux *http.ServeMux, app *App) func() {
 	return downloads.close
 }
 
-func isPlaybackRequest(r *http.Request) bool {
-	if !isLocalWebUIRequest(r) {
-		return false
-	}
-	if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+r.Host {
-		return false
-	}
-	site := r.Header.Get("Sec-Fetch-Site")
-	return site == "" || site == "none" || site == "same-origin"
-}
-
 func (p *webPlayback) prepare(w http.ResponseWriter, r *http.Request) {
-	if !isPlaybackRequest(r) {
+	if !isLocalWebUIOrigin(r) {
 		http.Error(w, "仅支持从本机助手下载录播", http.StatusForbidden)
 		return
 	}
@@ -160,7 +149,7 @@ func (p *webPlayback) close() {
 }
 
 func (p *webPlayback) serve(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet || !isPlaybackRequest(r) {
+	if r.Method != http.MethodGet || !isLocalWebUIOrigin(r) {
 		http.NotFound(w, r)
 		return
 	}

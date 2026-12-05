@@ -228,10 +228,15 @@ func (s *Server) commitAutoStart(job *obsStartJob, upstream obsBroadcastSource) 
 		if err := s.obs.refresh(ctx, job.client); err != nil {
 			return err
 		}
+		cover, cleanup, err := s.prepareLiveCover(ctx, job.options.cover)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
 		if ready, err := s.obs.autoStartReady(job, 0, true); !ready || err != nil {
 			return context.Canceled
 		}
-		liveID, err = job.options.start(upstream, job.streamName)
+		liveID, err = job.options.start(upstream, job.streamName, cover)
 		if err == nil {
 			s.confirmRoom(job.account, &acfundanmu.UserLiveInfo{LiveID: liveID, Title: job.options.title}, job.outputID, nil)
 		}
