@@ -163,12 +163,11 @@ jobs:
           if-no-files-found: error
 
   # ---------------------------------------------------------------------------
-  # Wails 桌面版：整改分支和勾选 with_wails 的手动构建运行。
-  # 注意：Wails 无法跨平台编译，必须使用对应系统的 runner。
+  # Wails 桌面版在对应系统的 runner 上构建。
   # ---------------------------------------------------------------------------
   build-wails:
-    name: Wails ${{ matrix.os }}
-    if: ${{ github.ref == 'refs/heads/ci/modernize' || (github.event_name == 'workflow_dispatch' && inputs.with_wails) }}
+    name: Wails ${{ matrix.platform }}
+    if: ${{ github.ref_type == 'tag' || github.ref == 'refs/heads/ci/modernize' || (github.event_name == 'workflow_dispatch' && inputs.with_wails) }}
     needs: prepare
     runs-on: ${{ matrix.os }}
     strategy:
@@ -203,26 +202,58 @@ jobs:
 
       - name: Build Wails app
         shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { readFileSync, writeFileSync } from 'node:fs'
+
+          const path = 'wails.json'
+          const config = JSON.parse(readFileSync(path, 'utf8'))
+          config.info.productVersion = process.env.VERSION
+          writeFileSync(path, JSON.stringify(config, null, 2) + '\n')
+          NODE
+
           TAGS="wails"
           if [[ "${{ runner.os }}" == "Linux" ]]; then
             TAGS="wails webkit2_41"
           fi
           wails build -platform "${{ matrix.platform }}" -tags "$TAGS" -ldflags "-s -w"
 
-      - name: Collect artifacts
+      - name: Package Wails app
         shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PLATFORM: ${{ matrix.platform }}
         run: |
           set -euo pipefail
-          mkdir -p artifacts
-          find build/bin -maxdepth 1 -type f -exec cp {} artifacts/ \;
+          PKG="aclivehelper-${VERSION}-wails-${PLATFORM/\//-}"
+          STAGE="$(mktemp -d)"
+
+          if [[ "$PLATFORM" == windows/* ]]; then
+            ASSET="${PKG}.zip"
+            cp "build/bin/ACFun Live Helper.exe" "$STAGE/aclivehelper-wails.exe"
+            (cd "$STAGE" && 7z a -tzip "${GITHUB_WORKSPACE}/${ASSET}" aclivehelper-wails.exe)
+            7z t "$ASSET"
+          else
+            ASSET="${PKG}.tar.gz"
+            cp "build/bin/ACFun Live Helper" "$STAGE/aclivehelper-wails"
+            tar -czf "$ASSET" -C "$STAGE" aclivehelper-wails
+            tar -tzf "$ASSET"
+          fi
+
+          sha256sum "$ASSET" > "${ASSET}.sha256"
+          sha256sum -c "${ASSET}.sha256"
+          echo "ASSET=${ASSET}" >> "$GITHUB_ENV"
 
       - name: Upload Wails artifacts
         uses: actions/upload-artifact@v4
         with:
           name: wails-${{ runner.os }}-${{ runner.arch }}
-          path: artifacts/*
+          path: |
+            ${{ env.ASSET }}
+            ${{ env.ASSET }}.sha256
           if-no-files-found: error
 
   # ---------------------------------------------------------------------------
@@ -230,18 +261,26 @@ jobs:
   # ---------------------------------------------------------------------------
   release:
     name: Publish Release
-    if: ${{ github.ref_type == 'tag' }}
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
     permissions:
       contents: write
     needs:
       - prepare
       - build-webui
+      - build-wails
     runs-on: ubuntu-latest
     steps:
-      - name: Download packages
+      - name: Download WebUI packages
         uses: actions/download-artifact@v4
         with:
           pattern: webui-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Download Wails packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: wails-*
           path: artifacts
           merge-multiple: true
 

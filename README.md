@@ -19,7 +19,7 @@ WebUI 模式下以本地 HTTP 服务运行，自动打开系统浏览器，**无
 
 > **当前版本**：`v1.1.1` — [前往 Releases 下载](https://github.com/Vescrity/ACFun-Live-Helper/releases/latest)
 >
-> `v1.1.1` 提供 Linux amd64 与 arm64 预编译产物。后续标签发布会构建 Linux、Windows 和 macOS 的 WebUI 产物。
+> `v1.1.1` 提供 Linux amd64 与 arm64 预编译产物。后续标签发布将同时提供 WebUI 和 Wails 桌面版。
 
 ---
 
@@ -297,14 +297,14 @@ Wails 构建产物默认位于 `build/bin/ACFun Live Helper.exe`。
 - 最新版本：<https://github.com/Vescrity/ACFun-Live-Helper/releases/latest>
 - 全部版本：<https://github.com/Vescrity/ACFun-Live-Helper/releases>
 
-`v1.1.1` 的附件包含 Linux amd64 与 arm64。后续标签发布计划提供以下 WebUI 单文件产物，各覆盖 amd64 与 arm64：
+`v1.1.1` 的附件包含 Linux amd64 与 arm64。后续标签发布将提供以下产物：
 
-| 平台 | 产物 |
-|------|------|
-| Windows | `aclivehelper-<版本>-webui-windows-<架构>.zip`，解压后双击 exe 即可运行 |
-| Linux / macOS | `aclivehelper-<版本>-webui-<平台>-<架构>.tar.gz`，解压后直接运行 |
+| 界面 | 平台 | 架构 |
+|------|------|------|
+| WebUI | Linux、Windows、macOS | amd64、arm64 |
+| Wails 桌面版 | Linux、Windows | amd64 |
 
-每个产物附带 `.sha256` 校验文件。
+Windows 使用 ZIP，Linux 和 macOS 使用 TAR.GZ，每个压缩包附带 `.sha256` 校验文件。
 
 默认配置保存在系统配置目录下的 `ACFun Live Helper/profiles/profile-default`。启动时传入 `--profile <名称>` 可选择其他配置。退出当前实例后即可切换配置。WebUI 与 Wails 使用同一配置时，只能启动一个主实例。
 
