@@ -11,20 +11,12 @@ import {
 } from "@/services/acfunBackend"
 import { ttsService } from "@/services/ttsService"
 import { appendLog as appendNativeLog, loadAppState, saveAppState } from "@/services/nativeBridge"
-import { profileStorageKey } from "@/services/profileStorage"
 import { decodeProfileState, encodeProfileState, ProfileStateWriter } from "@/services/profileState"
+import { isViewTab, normalizeViewScale, readViewPreferences, saveViewPreferences } from "@/services/viewPreferences"
 
 const profileWriters = new WeakMap()
 const pendingProfileSaves = new WeakSet()
 const obsPasswordSaves = new WeakMap()
-
-function loadSavedState() {
-  try {
-    return { ui: JSON.parse(localStorage.getItem(profileStorageKey("ui")) || "{}") }
-  } catch {
-    return {}
-  }
-}
 
 function amountValue(value) {
   if (value === undefined || value === null) {
@@ -211,26 +203,20 @@ function normalizeTtsSettings(raw = {}) {
 }
 
 function defaultState() {
-  const saved = loadSavedState()
-  const savedOverlay = saved.overlay || {}
-  const savedObs = saved.obs || {}
-  const savedUi = saved.ui || {}
-  const savedGiftStats = saved.giftStats || {}
-  const savedProfile = saved.userProfile || {}
   return {
     backendUrl: "",
     connected: false,
     lastError: "",
-    userName: saved.userName || "",
-    userId: saved.userId || "",
-    userProfile: normalizeUserProfile(savedProfile, saved.userId || ""),
+    userName: "",
+    userId: "",
+    userProfile: normalizeUserProfile(),
     giftStats: {
       loading: false,
       loaded: false,
       error: "",
       progress: "",
-      dateRangeStart: savedGiftStats.dateRangeStart || "",
-      dateRangeEnd: savedGiftStats.dateRangeEnd || "",
+      dateRangeStart: "",
+      dateRangeEnd: "",
       sendAcoinTotal: 0,
       receiveDiamondTotal: 0,
       receivePeachTotal: 0,
@@ -250,7 +236,7 @@ function defaultState() {
       watchingList: [],
       managerList: [],
       billList: [],
-      blockList: saved.blockList || [],
+      blockList: [],
       todayFansAdded: 0,
       liveStartTime: 0,
       ticker: 0,
@@ -259,13 +245,13 @@ function defaultState() {
       isLive: false,
       liveId: "",
       statusPending: false,
-      title: saved.liveTitle || "",
-      coverFile: saved.coverFile || "",
-      coverHistory: saved.coverHistory || [],
-      coverCrops: saved.coverCrops && typeof saved.coverCrops === "object" ? saved.coverCrops : {},
-      coverAspect: saved.coverAspect === "16:9" ? "16:9" : "16:10",
-      categoryId: saved.categoryId || 0,
-      subCategoryId: saved.subCategoryId || 0,
+      title: "",
+      coverFile: "",
+      coverHistory: [],
+      coverCrops: {},
+      coverAspect: "16:10",
+      categoryId: 0,
+      subCategoryId: 0,
       categories: [],
       subCategories: [],
       streamName: "",
@@ -278,17 +264,17 @@ function defaultState() {
     },
     obs: {
       enabled: false,
-      url: savedObs.url || "ws://127.0.0.1:4455",
+      url: "ws://127.0.0.1:4455",
       hasPassword: false,
-      browserSourceName: savedObs.browserSourceName || "",
-      syncBrowserSourceOnConnect: savedObs.syncBrowserSourceOnConnect !== false,
+      browserSourceName: "",
+      syncBrowserSourceOnConnect: true,
       connected: false,
       streaming: false,
       refreshing: false,
       revision: -1,
       lastStreamStopped: false,
-      autoStartLive: savedObs.autoStartLive !== false,
-      stopStreamingAfterClose: savedObs.stopStreamingAfterClose || false,
+      autoStartLive: true,
+      stopStreamingAfterClose: false,
       autoStart: {},
       submittingStart: false,
       lastError: "",
@@ -296,37 +282,32 @@ function defaultState() {
     liveHistory: [],
     journal: liveJournalView(),
     overlay: {
-      width: savedOverlay.width || 420,
-      height: savedOverlay.height || 720,
-      maxItems: savedOverlay.maxItems || 18,
-      fontSize: savedOverlay.fontSize || 18,
-      fontFamily: savedOverlay.fontFamily || "Microsoft YaHei",
-      nameFontFamily: savedOverlay.nameFontFamily || savedOverlay.fontFamily || "Microsoft YaHei",
-      contentFontFamily: savedOverlay.contentFontFamily || savedOverlay.fontFamily || "Microsoft YaHei",
-      textColor: savedOverlay.textColor || "#ffffff",
-      nameColor: savedOverlay.nameColor || "#fd4c5d",
-      bubbleColor: savedOverlay.bubbleColor || "rgba(36, 27, 32, 0.78)",
-      bubbleEnabled: savedOverlay.bubbleEnabled !== false,
-      showAvatar: savedOverlay.showAvatar !== false,
-      animation: savedOverlay.animation || "slide",
-      rounded: savedOverlay.rounded || 18,
-      gap: savedOverlay.gap || 10,
+      width: 420,
+      height: 720,
+      maxItems: 18,
+      fontSize: 18,
+      fontFamily: "Microsoft YaHei",
+      nameFontFamily: "Microsoft YaHei",
+      contentFontFamily: "Microsoft YaHei",
+      textColor: "#ffffff",
+      nameColor: "#fd4c5d",
+      bubbleColor: "rgba(36, 27, 32, 0.78)",
+      bubbleEnabled: true,
+      showAvatar: true,
+      animation: "slide",
+      rounded: 18,
+      gap: 10,
       // 整体缩放：通过 CSS zoom 把 overlay 全部视觉元素按比例放大 / 缩小，OBS 浏览器源宽高不变。
-      scale: Number(savedOverlay.scale) > 0 ? Number(savedOverlay.scale) : 1,
-      convertChinese: savedOverlay.convertChinese || "none",
+      scale: 1,
+      convertChinese: "none",
     },
     logs: [],
     profileSaveError: "",
+    viewPreferenceError: "",
     progress: "",
     eventsBound: false,
-    activeTab: "account",
-    ui: {
-      theme: savedUi.theme === "dark" ? "dark" : "light",
-      sidebarCollapsed: Boolean(savedUi.sidebarCollapsed),
-      uiScale: Math.min(1.3, Math.max(0.8, Number(savedUi.uiScale) || 1)),
-      guardianClubVisible: savedUi.guardianClubVisible !== false,
-    },
-    tts: normalizeTtsSettings(saved.tts),
+    ui: readViewPreferences(),
+    tts: normalizeTtsSettings(),
     qrLogin: {
       status: "idle",
       imageData: "",
@@ -345,6 +326,7 @@ export const useLiveStore = defineStore("live", {
   state: defaultState,
   getters: {
     isLoggedIn: (state) => Boolean(state.userId),
+    activeTab: (state) => state.ui.activeTab,
     currentSubCategories: (state) => state.live.subCategories.filter((item) => item.categoryID === state.live.categoryId),
     summary: (state) => state.live.isLive || state.room.liveStartTime ? {} : (state.liveHistory[0] || {}),
     formattedLiveDuration() {
@@ -356,7 +338,6 @@ export const useLiveStore = defineStore("live", {
   },
   actions: {
     persist() {
-      localStorage.setItem(profileStorageKey("ui"), JSON.stringify(this.ui))
       if (!profileWriters.has(this) || pendingProfileSaves.has(this)) return
       pendingProfileSaves.add(this)
       queueMicrotask(() => {
@@ -400,9 +381,20 @@ export const useLiveStore = defineStore("live", {
         throw error
       }
     },
+    updateViewPreferences(changes) {
+      Object.assign(this.ui, changes)
+      try {
+        saveViewPreferences(changes)
+        this.viewPreferenceError = ""
+      } catch (error) {
+        this.viewPreferenceError = `保存界面偏好失败：${formatError(error)}`
+      }
+    },
+    setActiveTab(tab) {
+      if (isViewTab(tab)) this.updateViewPreferences({ activeTab: tab })
+    },
     setTheme(theme) {
-      this.ui.theme = theme === "dark" ? "dark" : "light"
-      this.persist()
+      this.updateViewPreferences({ theme: theme === "dark" ? "dark" : "light" })
     },
     toggleTheme() {
       this.setTheme(this.ui.theme === "dark" ? "light" : "dark")
@@ -449,16 +441,13 @@ export const useLiveStore = defineStore("live", {
       }
     },
     toggleSidebar() {
-      this.ui.sidebarCollapsed = !this.ui.sidebarCollapsed
-      this.persist()
+      this.updateViewPreferences({ sidebarCollapsed: !this.ui.sidebarCollapsed })
     },
     setUiScale(value) {
-      this.ui.uiScale = Math.min(1.3, Math.max(0.8, Number(value) || 1))
-      this.persist()
+      this.updateViewPreferences({ uiScale: normalizeViewScale(value) })
     },
     toggleGuardianClubVisible() {
-      this.ui.guardianClubVisible = !this.ui.guardianClubVisible
-      this.persist()
+      this.updateViewPreferences({ guardianClubVisible: !this.ui.guardianClubVisible })
     },
     log(message) {
       const text = String(message || "")
@@ -671,11 +660,6 @@ export const useLiveStore = defineStore("live", {
         this.userProfile = normalizeUserProfile({ nickname: this.userName }, userId)
       }
       this.loadGuardianList().catch(() => {})
-    },
-    switchToRoomIfLive() {
-      if (this.room.isLive || this.live.isLive || this.room.liveId || this.live.liveId) {
-        this.activeTab = "room"
-      }
     },
     async loadStartupLiveData() {
       const jobs = [
