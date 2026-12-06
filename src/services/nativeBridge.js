@@ -1,7 +1,11 @@
+let webInstance = ""
+
 async function webRequest(path, options = {}) {
   let response
   try {
-    response = await fetch(`/api${path}`, { cache: 'no-store', ...options })
+    const headers = new Headers(options.headers)
+    if (webInstance) headers.set('X-ACLIVE-Instance', webInstance)
+    response = await fetch(`/api${path}`, { cache: 'no-store', ...options, headers })
   } catch (cause) {
     throw new Error('无法连接主实例', { cause })
   }
@@ -29,7 +33,11 @@ function wailsApp() {
 export async function getProfileName() {
   const app = wailsApp()
   if (app && app.GetProfileName) return app.GetProfileName()
-  return webJSON('/profile')
+  const { name, instance } = await webJSON('/profile')
+  if (typeof instance !== 'string' || !instance) throw new Error('主实例未提供界面连接标识')
+  if (webInstance && webInstance !== instance) throw new Error('主实例已更换，请刷新助手页面')
+  webInstance = instance
+  return name
 }
 
 export async function loadAppState() {
@@ -54,7 +62,7 @@ export async function openCoverFile() {
 export async function readCoverFile(ref) {
   const app = wailsApp()
   if (app && app.ReadCoverFile) return app.ReadCoverFile(ref)
-  return `/api/cover/${encodeURIComponent(ref)}`
+  return `/api/cover/${encodeURIComponent(ref)}?instance=${encodeURIComponent(webInstance)}`
 }
 
 export async function importCoverURL(url) {

@@ -34,9 +34,11 @@ func TestCoverImportSharesValidationAndProducesAnIsolatedCrop(t *testing.T) {
 	t.Cleanup(app.cancel)
 	mux := http.NewServeMux()
 	t.Cleanup(registerWebUIHandlers(mux, app))
+	instance := fetchWebUIInstance(t, mux)
 	post := func(data []byte) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:15369/api/cover/import", bytes.NewReader(data))
 		request.Header.Set("Content-Type", "application/octet-stream")
+		request.Header.Set("X-ACLIVE-Instance", instance)
 		response := httptest.NewRecorder()
 		mux.ServeHTTP(response, request)
 		return response
@@ -66,7 +68,7 @@ func TestCoverImportSharesValidationAndProducesAnIsolatedCrop(t *testing.T) {
 	if _, err := other.ReadCoverFile(imported.Ref); err == nil {
 		t.Fatal("a different profile could read the image")
 	}
-	request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:15369/api/cover/"+imported.Ref, nil)
+	request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:15369/api/cover/"+imported.Ref+"?instance="+instance, nil)
 	preview := httptest.NewRecorder()
 	mux.ServeHTTP(preview, request)
 	if preview.Code != http.StatusOK || preview.Header().Get("Content-Type") != "image/png" || !bytes.Equal(preview.Body.Bytes(), source.Bytes()) {

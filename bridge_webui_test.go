@@ -18,10 +18,12 @@ func TestWebUIReportsSettingsErrorsAndKeepsTheAPILocal(t *testing.T) {
 	t.Cleanup(app.cancel)
 	mux := http.NewServeMux()
 	t.Cleanup(registerWebUIHandlers(mux, app))
+	instance := fetchWebUIInstance(t, mux)
 	request := func(method, origin, payload string) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest(method, "http://127.0.0.1:15369/api/state", strings.NewReader(payload))
 		r.Header.Set("Origin", origin)
+		r.Header.Set("X-ACLIVE-Instance", instance)
 		if method == http.MethodPatch {
 			r.Header.Set("Content-Type", "application/json")
 		}
@@ -52,5 +54,56 @@ func TestWebUIReportsSettingsErrorsAndKeepsTheAPILocal(t *testing.T) {
 	}
 	if w := request(http.MethodPatch, local, patch); w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "读取配置") {
 		t.Fatalf("settings failure was hidden: HTTP %d (%s)", w.Code, w.Body)
+	}
+}
+
+func fetchWebUIInstance(t *testing.T, mux *http.ServeMux) string {
+	t.Helper()
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:15369/api/profile", nil))
+	var profile struct {
+		Instance string `json:"instance"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &profile); w.Code != http.StatusOK || err != nil || profile.Instance == "" {
+		t.Fatalf("instance bootstrap failed: HTTP %d (%s, %v)", w.Code, w.Body, err)
+	}
+	return profile.Instance
+}
+
+func TestWebUIRejectsWritesFromAPreviousInstanceAtTheSameAddress(t *testing.T) {
+	newProfile := func(name, backendURL string) *http.ServeMux {
+		app := NewApp(profile{name: name, dir: t.TempDir()}, false)
+		app.backendURL = backendURL
+		t.Cleanup(app.cancel)
+		mux := http.NewServeMux()
+		t.Cleanup(registerWebUIHandlers(mux, app))
+		return mux
+	}
+	first := newProfile("first", "ws://127.0.0.1:25000/first-fixture")
+	second := newProfile("second", "ws://127.0.0.1:25000/second-fixture")
+	stale := fetchWebUIInstance(t, first)
+	current := fetchWebUIInstance(t, second)
+	const stateURL = "http://127.0.0.1:15369/api/state"
+	write := func(instance, value string) int {
+		r := httptest.NewRequest(http.MethodPatch, stateURL, strings.NewReader(`{"set":{"[\"overlay\",\"fontSize\"]":`+value+`}}`))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-ACLIVE-Instance", instance)
+		w := httptest.NewRecorder()
+		second.ServeHTTP(w, r)
+		return w.Code
+	}
+	if status := write(stale, "40"); status != http.StatusConflict {
+		t.Fatalf("stale tab was allowed to write to the new profile: HTTP %d", status)
+	}
+	if status := write(current, "21"); status != http.StatusNoContent {
+		t.Fatalf("current tab could not write: HTTP %d", status)
+	}
+	r := httptest.NewRequest(http.MethodGet, stateURL, nil)
+	r.Header.Set("X-ACLIVE-Instance", current)
+	w := httptest.NewRecorder()
+	second.ServeHTTP(w, r)
+	var state profileState
+	if err := json.Unmarshal(w.Body.Bytes(), &state); err != nil || string(state[overlayKey("fontSize")]) != "21" {
+		t.Fatalf("unexpected settings for current profile: %s (%v)", w.Body, err)
 	}
 }
