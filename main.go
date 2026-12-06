@@ -4,6 +4,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -17,11 +18,19 @@ import (
 )
 
 func main() {
+	if err := runDesktop(); err != nil {
+		log.Print(err)
+		showDesktopStartupError(err.Error())
+		os.Exit(1)
+	}
+}
+
+func runDesktop() error {
 	profileName := flag.String("profile", defaultProfileName, "configuration profile")
 	flag.Parse()
 	selectedProfile, err := openProfile(*profileName)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	isMini := consumeMiniLaunchToken()
 
@@ -30,7 +39,7 @@ func main() {
 	} else {
 		lock, err := selectedProfile.lock()
 		if err != nil {
-			log.Fatal(err)
+			return err
 		}
 		defer lock.Close()
 	}
@@ -39,11 +48,11 @@ func main() {
 	if isMini {
 		app.backendURL = os.Getenv("ACLIVE_PARENT_BACKEND_URL")
 		if app.backendURL == "" {
-			log.Fatal("悬浮窗未取得主实例的后端地址")
+			return fmt.Errorf("悬浮窗未取得主实例的后端地址")
 		}
 	} else {
 		if err := app.startBackend(); err != nil {
-			log.Fatalf("无法启动内嵌后端: %v", err)
+			return fmt.Errorf("无法启动内嵌后端: %w", err)
 		}
 		defer app.stopBackend()
 	}
@@ -76,7 +85,7 @@ func main() {
 	}
 	webviewDataPath := filepath.Join(selectedProfile.dir, "webview", view)
 	if err := os.MkdirAll(webviewDataPath, 0o700); err != nil {
-		log.Fatal(err)
+		return fmt.Errorf("无法创建界面数据目录: %w", err)
 	}
 
 	appOptions := &options.App{
@@ -100,9 +109,7 @@ func main() {
 	}
 	setPlatformOptions(appOptions, webviewDataPath, isMini)
 
-	if err := wails.Run(appOptions); err != nil {
-		log.Fatal(err)
-	}
+	return wails.Run(appOptions)
 }
 
 func consumeMiniLaunchToken() bool {

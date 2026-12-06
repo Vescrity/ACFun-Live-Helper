@@ -10,6 +10,8 @@ import (
 	"time"
 )
 
+func showDesktopStartupError(string) {}
+
 // watchParentProcess monitors the parent process (ACLIVE_PARENT_PID) and exits
 // when the parent terminates. Uses signal 0 (null signal) to check liveness.
 func watchParentProcess() {
