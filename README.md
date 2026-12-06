@@ -4,22 +4,20 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Wails](https://img.shields.io/badge/Wails-v2-red)](https://wails.io/)
 [![Vue](https://img.shields.io/badge/Vue-3-42b883)](https://vuejs.org/)
-[![Go](https://img.shields.io/badge/Go-1.21%2B-00ADD8)](https://go.dev/)
+[![Go](https://img.shields.io/badge/Go-1.23%2B-00ADD8)](https://go.dev/)
 
 面向 AcFun 直播主播的现代化桌面端助手。基于 **Go + Vue 3 + Pinia** 构建，内嵌 `acfunlive-backend`，无需额外启动后端进程。
 
 支持**双构建模式**：
 
-| 模式 | 命令 | 构建依赖 | 运行时依赖 | 体积 |
-|------|------|---------|-----------|------|
-| **WebUI**（默认） | ① `npm run build` → ② `go build` | Node.js 18+（构建前端） | 无（纯 Go 静态链接，前端已嵌入） | ~20MB |
-| **Wails 桌面版** | `go build -tags 'wails webkit2_41'` | Node.js 18+ + Wails CLI | 需 webkit2gtk-4.1 + GTK3 | ~20MB |
+| 模式 | 构建入口 | 运行时依赖 |
+|------|----------|------------|
+| **WebUI**（默认） | `npm run build` 后运行 `npm run build:webui` | 浏览器 |
+| **Wails 桌面版** | Linux 用 `npm run wails:build`，Windows 用 `npm run wails:build:win` | Linux 用 WebKitGTK 4.1 与 GTK3，Windows 用 WebView2 |
 
-WebUI 模式下以本地 HTTP 服务运行，自动打开系统浏览器，**无需 WebView2 / WebKit**，可在任何有浏览器的平台上运行。
+WebUI 在本机启动 HTTP 服务并尝试打开系统浏览器。主实例退出前，弹幕监听、自动开播和直播结算可以在后台继续运行。
 
-> **当前版本**：`v1.1.1` — [前往 Releases 下载](https://github.com/Vescrity/ACFun-Live-Helper/releases/latest)
->
-> `v1.1.1` 提供 Linux amd64 与 arm64 预编译产物。后续标签发布将同时提供 WebUI 和 Wails 桌面版。
+已发布版本和对应平台见 [GitHub Releases](https://github.com/Vescrity/ACFun-Live-Helper/releases/latest)。
 
 ---
 
@@ -80,6 +78,7 @@ WebUI 模式下以本地 HTTP 服务运行，自动打开系统浏览器，**无
 ### 弹幕窗与主题
 - 暗 / 亮主题切换，自适应配色
 - 侧栏可折叠为图标，支持手动展开
+- 主题、缩放、上次打开的页签和侧栏状态由各界面保存。共享 OBS、TTS 和弹幕源设置由主实例保存。
 - 弹幕窗直接接收主实例推送的当前直播间和弹幕，使用主实例的账号发送弹幕。WebUI 在新标签页打开，Wails 打开桌面置顶窗口并随主程序退出。
 - Wails 桌面弹幕窗支持以下本机窗口操作：
   - **👻 鼠标穿透**：左键点击 👻 按钮进入穿透状态，鼠标事件落到下层窗口
@@ -95,7 +94,7 @@ WebUI 模式下以本地 HTTP 服务运行，自动打开系统浏览器，**无
 
 ## 技术栈
 
-- **Go 1.21+** — 主进程、HTTP / SSE / 系统监控 / 文件下载
+- **Go 1.23+** — 主进程、HTTP / SSE / 系统监控 / 文件下载
 - **Vue 3 + Pinia** — 前端 UI 与状态管理
 - **Vite 8** — 前端构建
 - **Lucide Vue** — 图标
@@ -108,8 +107,8 @@ WebUI 模式下以本地 HTTP 服务运行，自动打开系统浏览器，**无
 
 | 需求 | 说明 |
 |------|------|
-| Go 1.21+ | 编译用 |
-| Node.js 18+ | 构建前端用（仅构建时需要，运行二进制不需要） |
+| Go 1.23+ | 编译用 |
+| Node.js 22.12+ | 构建前端用 |
 | 浏览器 | Chrome / Firefox / Edge 等现代浏览器 |
 
 > 构建完成后得到的二进制是自包含的，不依赖 Node.js、`dist/` 或 `public/` 目录。
@@ -132,29 +131,28 @@ WebUI 模式下以本地 HTTP 服务运行，自动打开系统浏览器，**无
 
 ### 开发工具链（通用）
 
-- Go 1.21 或更高
-- Node.js 18 或更高
-- Wails v2 CLI（仅 Wails 模式需要）：`go install github.com/wailsapp/wails/v2/cmd/wails@latest`
+- Go 1.23 或更高
+- Node.js 22.12 或更高，CI 使用 Node.js 22
+- Wails v2 CLI（仅 Wails 模式需要）：`go install github.com/wailsapp/wails/v2/cmd/wails@v2.12.0`
 
 ## 开发
 
 安装依赖：
 
 ```bash
-npm install
-go mod tidy
+npm ci
 ```
 
 ### WebUI 开发模式
 
-浏览器打开 `http://localhost:5173`，Go 后端在 `http://localhost:15369`：
+浏览器打开 `http://127.0.0.1:5173`，开发代理连接 `http://127.0.0.1:15369`。Go 入口需要已生成的前端资源，首次运行时先构建一次。
 
 ```bash
-# 终端 1：前端热重载
-npm run dev
-
-# 终端 2：Go 后端
+npm run build
+# 终端 1：Go 主实例
 npm run dev:webui
+# 终端 2：前端热重载
+npm run dev -- --host 127.0.0.1
 ```
 
 ### Wails 开发模式（Linux）
@@ -165,11 +163,9 @@ npm run dev:webui
 npm run wails:dev
 ```
 
-### 测试
+### CI 验证
 
-```bash
-npm run test:backend-client
-```
+[GitHub Actions](.github/workflows/release.yml) 执行前端客户端与直播会话回归测试、Go 测试，以及多平台构建和打包。分支构建产物在相应 Actions 运行中下载，版本标签推送才会创建正式 Release。
 
 ## 构建
 
@@ -177,7 +173,7 @@ npm run test:backend-client
 
 ```bash
 # 第一步：构建前端（Vue → dist/）
-npm install
+npm ci
 npm run build
 
 # 第二步：编译纯 Go 二进制（前端已嵌入，无需额外文件）
@@ -201,7 +197,7 @@ cd /home/user/my-tools/
 ./aclivehelper-webui --port 8080
 ```
 
-自动打开浏览器访问 `http://127.0.0.1:15369`。
+默认打开 `http://127.0.0.1:15369`。WebUI 端口被占用时改用空闲端口，实际地址见启动日志。OBS 浏览器源使用固定端口 15370，端口被占用时会报告错误，已配置的地址保持稳定。
 
 > **提示**：若需分发给其他用户，只需分发该二进制文件即可。
 >
@@ -213,11 +209,7 @@ cd /home/user/my-tools/
 
 ### Wails 桌面版（Windows / Linux）
 
-```bash
-npm run wails:build
-```
-
-指定 Linux/webkit2gtk-4.1：
+Linux amd64 构建：
 
 ```bash
 npm run wails:build
@@ -243,7 +235,7 @@ Wails 构建产物默认位于 `build/bin/ACFun Live Helper.exe`。
 | 特性 | WebUI 模式 | Wails 桌面版 |
 |------|-----------|-------------|
 | CGO | ❌ 无 | ✅ 有 |
-| 构建依赖 | Node.js 18+ | Node.js 18+ + Wails CLI |
+| 构建依赖 | Go、Node.js | Go、Node.js、Wails CLI |
 | 运行时依赖 | 仅浏览器 | webkit2gtk / WebView2 |
 | 二进制体积 | ~20MB | ~20MB |
 | 分发方式 | **单文件**，复制即用 | 需动态库支持 |
@@ -287,12 +279,6 @@ Wails 构建产物默认位于 `build/bin/ACFun Live Helper.exe`。
 └── wails.json            # Wails 项目配置
 ```
 
-## 1.1.0 更新重点
-
-- 新增弹幕 TTS：可朗读普通弹幕与礼物/香蕉，支持语速、音量、队列长度、朗读长度和发音人选择。
-- 新增 OBS 浏览器源 URL 同步：填写源名称后，连接 OBS 可自动写入弹幕源 URL；手动同步会立即刷新浏览器源。
-- 优化弹幕源与 TTS 文本处理：颜文字、emoji、隐藏标签和中日文语种会更适合朗读。
-
 ## 下载
 
 预编译版本由 [GitHub Actions](.github/workflows/release.yml) 自动构建并发布到本仓库 Releases 页面：
@@ -300,7 +286,7 @@ Wails 构建产物默认位于 `build/bin/ACFun Live Helper.exe`。
 - 最新版本：<https://github.com/Vescrity/ACFun-Live-Helper/releases/latest>
 - 全部版本：<https://github.com/Vescrity/ACFun-Live-Helper/releases>
 
-`v1.1.1` 的附件包含 Linux amd64 与 arm64。后续标签发布将提供以下产物：
+当前仓库的发布工作流在同一版本下构建以下产物。历史版本适用各自 Release 页面列出的附件。
 
 | 界面 | 平台 | 架构 |
 |------|------|------|
@@ -310,6 +296,8 @@ Wails 构建产物默认位于 `build/bin/ACFun Live Helper.exe`。
 Windows 使用 ZIP，Linux 和 macOS 使用 TAR.GZ，每个压缩包附带 `.sha256` 校验文件。
 
 默认配置保存在系统配置目录下的 `ACFun Live Helper/profiles/profile-default`。启动时传入 `--profile <名称>` 可选择其他配置。退出当前实例后即可切换配置。WebUI 与 Wails 使用同一配置时，只能启动一个主实例。
+
+首次使用新版需重新登录，新配置从默认值开始，旧版数据留在原位置。不同配置并行运行不在支持范围内。
 
 ## 已知问题 / FAQ
 
@@ -323,7 +311,7 @@ Windows 使用 ZIP，Linux 和 macOS 使用 TAR.GZ，每个压缩包附带 `.sha
 - **OBS 浏览器源不刷新**：先确认 URL 端口是 `:15370`。如果改的是源 URL，请在 OBS 联动里填写准确的浏览器源名称后点“同步弹幕源”，助手会写入 URL 并触发 OBS 刷新；样式变化则通过 SSE 实时推送。
 - **TTS 没声音**：Edge TTS 需要联网；网络不可用时会尝试 Windows SAPI。请确认系统音量、发音人选择和朗读开关状态。
 - **Linux 上无法启动 Wails 版**：确认已安装 webkit2gtk-4.1（系统没有 4.0 版本），使用 `npm run wails:build` 自动携带 `webkit2_41` tag。推荐直接使用 **WebUI 模式**（单二进制分发，无需任何系统库）：按照[构建说明](#webui-版无-cgo-依赖单文件分发)编译即可。
-- **本场总结里时长 00:00:00**：通常是关播时 `GET_SUMMARY` 返回失败，助手会用本场计时器估算 duration 兜底，下次进入数据页会再尝试拉取真实总结。
+- **直播记录显示「总结待补」**：主实例已保存本场记录，将继续向 AcFun 请求总结。总结尚未取得时，显示主实例记录的时长。
 
 ## 开源协议
 
