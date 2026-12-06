@@ -80,9 +80,9 @@ done
 # ---- 环境检测 ----
 echo "🔍 环境检测..."
 
-command -v node >/dev/null 2>&1 || { echo "❌ 需要 Node.js 18+"; exit 1; }
+command -v node >/dev/null 2>&1 || { echo "❌ 需要 Node.js 22.12+"; exit 1; }
 command -v npm  >/dev/null 2>&1 || { echo "❌ 需要 npm"; exit 1; }
-command -v go   >/dev/null 2>&1 || { echo "❌ 需要 Go 1.21+"; exit 1; }
+command -v go   >/dev/null 2>&1 || { echo "❌ 需要 Go 1.23+"; exit 1; }
 
 NODE_VER="$(node -v | sed 's/v//;s/\..*//')"
 GO_VER="$(go version | sed 's/.*go\([0-9.]*\).*/\1/')"
@@ -95,7 +95,7 @@ echo "   版本:    $VERSION ($COMMIT)"
 if [[ -z "${SKIP_NPM:-}" ]]; then
     echo ""
     echo "📦 安装前端依赖..."
-    npm install 2>&1 | tail -1
+    npm ci
 fi
 
 echo ""

@@ -19,11 +19,8 @@ if (Test-Path "package-lock.json") {
   npm install
 }
 
-Write-Host "Tidying go modules..."
-go mod tidy
-
 Write-Host "Building Wails app (windows/amd64)..."
-wails build -platform windows/amd64 -clean
+wails build -platform windows/amd64 -tags wails -clean
 
 Write-Host ""
 Write-Host "Build complete."
