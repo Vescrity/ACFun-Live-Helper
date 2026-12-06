@@ -3,12 +3,15 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"mime"
 	"net"
 	"net/http"
+	"strings"
 )
 
 func isLocalWebUIOrigin(r *http.Request) bool {
@@ -28,7 +31,12 @@ func isLocalWebUIOrigin(r *http.Request) bool {
 
 func registerWebUIHandlers(root *http.ServeMux, app *App) func() {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/profile", jsonHandler(func() any { return app.GetProfileName() }))
+	// The public identifier changes with the backend address without exposing its access key.
+	digest := sha256.Sum256([]byte(app.GetBackendURL()))
+	instance := hex.EncodeToString(digest[:16])
+	mux.HandleFunc("GET /api/profile", jsonHandler(func() any {
+		return map[string]string{"name": app.GetProfileName(), "instance": instance}
+	}))
 	mux.HandleFunc("GET /api/stats", jsonHandler(func() any { return app.GetSystemStats() }))
 	mux.HandleFunc("GET /api/delay", jsonHandler(func() any { return map[string]int{"delay": app.GetNetworkDelay()} }))
 	mux.HandleFunc("GET /api/fonts", jsonHandler(func() any { return app.GetSystemFonts() }))
@@ -148,6 +156,18 @@ func registerWebUIHandlers(root *http.ServeMux, app *App) func() {
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if r.URL.Path != "/api/profile" {
+			id := r.Header.Get("X-ACLIVE-Instance")
+			if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/cover/") {
+				id = r.URL.Query().Get("instance")
+			}
+			// The download URL already carries a one-time ticket scoped to this instance.
+			isDownload := r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/playback/download/")
+			if !isDownload && id != instance {
+				http.Error(w, "主实例已更换，请刷新助手页面", http.StatusConflict)
+				return
+			}
+		}
 		mux.ServeHTTP(w, r)
 	}))
 	return closePlayback
