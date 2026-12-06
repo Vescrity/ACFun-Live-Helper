@@ -61,3 +61,26 @@ test("a danmaku disconnect and an unknown AcFun status preserve the running time
   assert.equal(store.liveHistory.length, 0)
   assert.deepEqual(unexpectedRequests, [BackendTypes.GET_USER_LIVE_INFO, BackendTypes.GET_LIVE_JOURNAL])
 })
+
+test("unavailable browser storage does not prevent saving a shared setting", { timeout: 5000 }, async (t) => {
+  storage.clear()
+  const store = useLiveStore(createPinia())
+  const saved = Promise.withResolvers()
+  window.go = { main: { App: {
+    GetSharedState: async () => "{}",
+    PatchSharedState: async (raw) => saved.resolve(JSON.parse(raw)),
+  } } }
+  t.after(() => { delete window.go })
+  assert.equal(await store.loadFromBackend(), true)
+  store.setActiveTab("stats")
+  assert.equal(useLiveStore(createPinia()).activeTab, "stats")
+
+  t.mock.method(localStorage, "setItem", () => { throw new Error("storage is blocked") })
+  store.setTheme("dark")
+  assert.match(store.viewPreferenceError, /storage is blocked/)
+  store.setGiftStatsDateRange("2026-01-01", "2026-01-02")
+  assert.deepEqual((await saved.promise).set, {
+    '["giftStats","dateRangeStart"]': "2026-01-01",
+    '["giftStats","dateRangeEnd"]': "2026-01-02",
+  })
+})

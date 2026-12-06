@@ -191,7 +191,7 @@
           :key="item.id"
           class="nav-item"
           :class="{ active: store.activeTab === item.id }"
-          @click="store.activeTab = item.id"
+          @click="store.setActiveTab(item.id)"
         >
           <component :is="item.icon" :size="17" />
           <span>{{ item.label }}</span>
@@ -233,11 +233,11 @@
             type="button"
             title="查看发布版本"
             aria-label="查看发布版本"
-             @click="run(() => openExternalURL('https://github.com/Vescrity/ACFun-Live-Helper/releases'))"
+            @click="run(() => openExternalURL('https://github.com/Vescrity/ACFun-Live-Helper/releases'))"
           >
             <CloudDownload :size="17" />
           </button>
-          <div v-if="store.isLoggedIn" class="profile-chip" @click="store.activeTab = 'account'">
+          <div v-if="store.isLoggedIn" class="profile-chip" @click="store.setActiveTab('account')">
             <div class="avatar avatar-sm">
               <img v-if="store.userProfile.avatar" :src="store.userProfile.avatar" :alt="store.userName" />
               <span v-else>{{ userInitial }}</span>
@@ -605,14 +605,14 @@
                   <button 
                     v-if="!store.obs.enabled" 
                     class="quick-fix-btn" 
-                    @click="store.activeTab = 'live'"
+                     @click="store.setActiveTab('live')"
                   >
                     去开启
                   </button>
                   <button 
                     v-else-if="!store.obs.connected" 
                     class="quick-fix-btn" 
-                    @click="store.activeTab = 'live'"
+                     @click="store.setActiveTab('live')"
                   >
                     去连接
                   </button>
@@ -2796,6 +2796,9 @@ let stopMiniHotkey = null
 let coverPreviewRequest = 0
 
 watch(() => store.profileSaveError, (error) => {
+  if (error) showToast(error)
+})
+watch(() => store.viewPreferenceError, (error) => {
   if (error) showToast(error)
 })
 watch(() => store.journal.error, (error) => {
