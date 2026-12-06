@@ -7,9 +7,21 @@ import (
 	"os"
 	"strconv"
 	"time"
+	"unsafe"
 
 	syswin "golang.org/x/sys/windows"
 )
+
+func showDesktopStartupError(message string) {
+	const mbIconError = 0x00000010
+	title, _ := syswin.UTF16PtrFromString("AcFun Live Helper — 启动失败")
+	text, err := syswin.UTF16PtrFromString(message)
+	if err != nil {
+		text, _ = syswin.UTF16PtrFromString("启动失败，请检查启动参数和配置目录。")
+	}
+	_, _, _ = user32.NewProc("MessageBoxW").Call(0,
+		uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(title)), mbIconError)
+}
 
 // watchParentProcess monitors the parent process (ACLIVE_PARENT_PID) and exits
 // when the parent terminates. This ensures the mini window closes when the main
