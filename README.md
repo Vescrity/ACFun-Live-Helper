@@ -165,7 +165,7 @@ npm run wails:dev
 
 ### CI 验证
 
-[GitHub Actions](.github/workflows/release.yml) 执行前端客户端与直播会话回归测试、Go 测试，以及多平台构建和打包。分支构建产物在相应 Actions 运行中下载，版本标签推送才会创建正式 Release。
+[GitHub Actions](.github/workflows/release.yml) 执行前端客户端与直播会话回归测试、Go 测试，以及多平台构建和打包。主分支和拉取请求都会触发验证，构建产物在相应 Actions 运行中下载，版本标签推送才会创建正式 Release。
 
 ## 构建
 
