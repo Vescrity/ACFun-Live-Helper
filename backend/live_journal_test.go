@@ -71,7 +71,7 @@ func TestLiveJournalSettlesWithoutAViewAndBackfillsTheOriginalAccount(t *testing
 	observe := func(a *session, profile *acfundanmu.UserLiveInfo) {
 		s.sessionMu.Lock()
 		defer s.sessionMu.Unlock()
-		s.applyRoomObservation(a, profile, nil, 0)
+		s.applyRoomObservation(a, profile, nil, obsOutput{})
 	}
 	started := time.Now().Add(-time.Minute).UnixMilli()
 	first := activate(100)

@@ -134,15 +134,34 @@ func (s *Server) obsCommand(ctx context.Context, kind int, userID string, option
 }
 
 type obsLiveOutput struct {
-	liveID   string
-	outputID uint64
-	ended    bool
+	liveID       string
+	outputID     uint64
+	lastOutputID uint64
+	ended        bool
 }
 
-func (s *Server) endOBSScene(account *session, liveID string) {
+type obsOutput struct {
+	activeID uint64
+	latestID uint64
+}
+
+func (s *Server) observeOBSOutput() obsOutput {
+	if s.obs == nil {
+		return obsOutput{}
+	}
+	s.obs.mu.Lock()
+	defer s.obs.mu.Unlock()
+	return obsOutput{activeID: s.obs.state.OutputID, latestID: s.obs.outputSequence}
+}
+
+func (s *Server) endOBSScene(account *session, liveID string, output obsOutput) {
 	scene := &account.obsLive
 	if liveID == "" || scene.liveID != liveID || scene.ended {
 		return
+	}
+	// Between room checks, only the first new output can belong to a previously unbound scene.
+	if scene.outputID == 0 && output.activeID != 0 && output.activeID == scene.lastOutputID+1 {
+		scene.outputID = output.activeID
 	}
 	scene.ended = true
 	if scene.outputID != 0 {

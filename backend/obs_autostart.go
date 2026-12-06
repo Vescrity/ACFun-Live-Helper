@@ -238,7 +238,7 @@ func (s *Server) commitAutoStart(job *obsStartJob, upstream obsBroadcastSource) 
 		}
 		liveID, err = job.options.start(upstream, job.streamName, cover)
 		if err == nil {
-			s.confirmRoom(job.account, &acfundanmu.UserLiveInfo{LiveID: liveID, Title: job.options.title}, job.outputID, nil)
+			s.confirmRoom(job.account, &acfundanmu.UserLiveInfo{LiveID: liveID, Title: job.options.title}, obsOutput{activeID: job.outputID, latestID: job.outputID}, nil)
 		}
 		return err
 	})

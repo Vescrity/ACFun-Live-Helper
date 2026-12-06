@@ -203,9 +203,9 @@ func (conn *wsConn) handleSessionCommand(ctx context.Context, kind int, reqID st
 	default:
 		if handle, ok := cmdDispatch[kind]; ok {
 			if kind == startLiveType || kind == stopLiveType {
-				outputID := s.obsOutputID()
+				output := s.observeOBSOutput()
 				response := handle(ac, v, reqID)
-				s.observeBroadcastReply(account, kind, string(v.GetStringBytes("data", "liveID")), string(v.GetStringBytes("data", "title")), outputID, response)
+				s.observeBroadcastReply(account, kind, string(v.GetStringBytes("data", "liveID")), string(v.GetStringBytes("data", "title")), output, response)
 				reply(response)
 			} else {
 				reply(handle(ac, v, reqID))

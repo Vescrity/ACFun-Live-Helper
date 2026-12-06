@@ -77,7 +77,7 @@ func TestSharedDanmuSurvivesTheLastMainTabAndRecoversAfterConfirmation(t *testin
 	observe := func(info *acfundanmu.UserLiveInfo, err error) *danmuSubscription {
 		s.sessionMu.Lock()
 		defer s.sessionMu.Unlock()
-		s.applyRoomObservation(account, info, err, 0)
+		s.applyRoomObservation(account, info, err, obsOutput{})
 		s.danmuMu.Lock()
 		defer s.danmuMu.Unlock()
 		return s.danmu
