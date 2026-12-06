@@ -161,6 +161,63 @@ func TestOBSUsesOneConnectionAndDoesNotStopAReplacementOutput(t *testing.T) {
 	}
 }
 
+func TestOBSStopsTheFirstOutputSeenBetweenTheLastLiveCheckAndConfirmedEnd(t *testing.T) {
+	for _, mode := range []string{"manual", "automatic"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newOBSFixture(t)
+			f.streaming.Store(false)
+			conn := f.dial(t)
+			sendOBS(t, conn, obsConnectType)
+			if readOBS(t, conn).Streaming {
+				t.Fatal("OBS must be idle when the broadcast is first observed")
+			}
+
+			s := f.server
+			s.listenDanmu = func(sub *danmuSubscription, _ func(int, any)) error {
+				<-sub.ctx.Done()
+				return nil
+			}
+			ctx, cancel := context.WithCancel(s.ctx)
+			defer cancel()
+			account := &session{ctx: ctx, cancel: cancel, uid: 123}
+			s.sessionMu.Lock()
+			s.session = account
+			s.view.changeAccount(account, account.userID())
+			s.applyRoomObservation(account, &acfundanmu.UserLiveInfo{LiveID: "short-stream"}, nil, s.observeOBSOutput())
+			s.sessionMu.Unlock()
+
+			f.streaming.Store(true)
+			sendOBS(t, conn, obsConnectType)
+			if output := readOBS(t, conn); !output.Streaming || output.OutputID == 0 {
+				t.Fatal("OBS must have started before the AcFun request")
+			}
+			s.sessionMu.Lock()
+			output := s.observeOBSOutput()
+			if mode == "manual" {
+				s.observeBroadcastReply(account, stopLiveType, "short-stream", "", output, `{"result":1,"data":{"duration":1000}}`)
+			} else {
+				s.applyRoomObservation(account, &acfundanmu.UserLiveInfo{}, nil, output)
+			}
+			s.sessionMu.Unlock()
+
+			deadline := time.NewTimer(5 * time.Second)
+			defer deadline.Stop()
+			tick := time.NewTicker(10 * time.Millisecond)
+			defer tick.Stop()
+			for f.streaming.Load() {
+				select {
+				case <-tick.C:
+				case <-deadline.C:
+					t.Fatal("confirmed broadcast end did not stop OBS")
+				}
+			}
+			if stops := f.stops.Load(); stops != 1 {
+				t.Fatalf("OBS received %d stop requests, want one", stops)
+			}
+		})
+	}
+}
+
 type gatedTranscode struct {
 	requested chan string
 	release   chan struct{}

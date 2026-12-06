@@ -34,22 +34,15 @@ func (s *Server) watchRoom(account *session) {
 }
 
 func (s *Server) refreshRoom(account *session) {
-	outputID := s.obsOutputID()
+	output := s.observeOBSOutput()
 	info, err := account.client.GetUserLiveInfo(account.uid)
-	s.applyRoomObservation(account, info, err, outputID)
+	s.applyRoomObservation(account, info, err, output)
 	if account.ctx.Err() == nil && account.roomErr != nil {
 		s.scheduleSummary(account)
 	}
 }
 
-func (s *Server) obsOutputID() uint64 {
-	if s.obs != nil {
-		return s.obs.status().OutputID
-	}
-	return 0
-}
-
-func (s *Server) applyRoomObservation(account *session, info *acfundanmu.UserLiveInfo, err error, outputID uint64) {
+func (s *Server) applyRoomObservation(account *session, info *acfundanmu.UserLiveInfo, err error, output obsOutput) {
 	if s.session != account || account.ctx.Err() != nil {
 		return
 	}
@@ -66,10 +59,10 @@ func (s *Server) applyRoomObservation(account *session, info *acfundanmu.UserLiv
 		s.scheduleSummary(account)
 		return
 	}
-	s.confirmRoom(account, info, outputID, nil)
+	s.confirmRoom(account, info, output, nil)
 }
 
-func (s *Server) confirmRoom(account *session, info *acfundanmu.UserLiveInfo, outputID uint64, stop *acfundanmu.StopPushInfo) {
+func (s *Server) confirmRoom(account *session, info *acfundanmu.UserLiveInfo, output obsOutput, stop *acfundanmu.StopPushInfo) {
 	if s.session != account || account.ctx.Err() != nil {
 		return
 	}
@@ -93,15 +86,15 @@ func (s *Server) confirmRoom(account *session, info *acfundanmu.UserLiveInfo, ou
 	}
 	scene := &account.obsLive
 	if info.LiveID == "" {
-		s.endOBSScene(account, scene.liveID)
+		s.endOBSScene(account, previous, output)
 	} else if scene.liveID != info.LiveID {
-		*scene = obsLiveOutput{liveID: info.LiveID, outputID: outputID}
-	} else if !scene.ended && scene.outputID == 0 {
-		scene.outputID = outputID
+		*scene = obsLiveOutput{liveID: info.LiveID, outputID: output.activeID, lastOutputID: output.latestID}
+	} else if !scene.ended && scene.outputID == 0 && output.activeID != 0 {
+		scene.outputID = output.activeID
 	}
 }
 
-func (s *Server) observeBroadcastReply(account *session, kind int, requestedID, title string, outputID uint64, response string) {
+func (s *Server) observeBroadcastReply(account *session, kind int, requestedID, title string, output obsOutput, response string) {
 	var p fastjson.Parser
 	message, err := p.Parse(response)
 	if err != nil || message.GetInt("result") != 1 || account.ctx.Err() != nil {
@@ -117,7 +110,7 @@ func (s *Server) observeBroadcastReply(account *session, kind int, requestedID, 
 				Duration:  message.GetInt64("data", "duration"),
 				EndReason: string(message.GetStringBytes("data", "endReason")),
 			}
-			s.confirmRoom(account, &acfundanmu.UserLiveInfo{}, outputID, &stop)
+			s.confirmRoom(account, &acfundanmu.UserLiveInfo{}, output, &stop)
 		}
 		return
 	}
@@ -125,7 +118,7 @@ func (s *Server) observeBroadcastReply(account *session, kind int, requestedID, 
 		if s.obs != nil {
 			s.obs.cancelAutoStart("已手动开播")
 		}
-		s.confirmRoom(account, &acfundanmu.UserLiveInfo{LiveID: liveID, Title: title}, outputID, nil)
+		s.confirmRoom(account, &acfundanmu.UserLiveInfo{LiveID: liveID, Title: title}, output, nil)
 	}
 }
 
