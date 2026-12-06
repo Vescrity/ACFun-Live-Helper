@@ -98,7 +98,7 @@ export class BackendRequestError extends Error {
 
 export class AcfunBackendClient {
   constructor(options = {}) {
-    this.url = options.url || "ws://localhost:15368/"
+    this.url = options.url || ""
     this.WebSocketImpl = options.WebSocketImpl
     this.heartbeatInterval = options.heartbeatInterval || 5000
     this.requestTimeout = options.requestTimeout || 90000
@@ -149,6 +149,9 @@ export class AcfunBackendClient {
     if (this.connectPromise) {
       return this.connectPromise
     }
+    if (!this.url) {
+      return Promise.reject(new Error("未取得内嵌后端连接地址"))
+    }
 
     const SocketImpl = this.WebSocketImpl || (typeof WebSocket !== "undefined" ? WebSocket : null)
     if (!SocketImpl) {
@@ -156,7 +159,12 @@ export class AcfunBackendClient {
     }
 
     this.manuallyClosed = false
-    this.socket = new SocketImpl(this.url)
+    const connectionError = () => new Error("无法连接内嵌后端，请确认主实例仍在运行")
+    try {
+      this.socket = new SocketImpl(this.url)
+    } catch {
+      return Promise.reject(connectionError())
+    }
     this.connectPromise = new Promise((resolve, reject) => {
       const socket = this.socket
       let settled = false
@@ -169,12 +177,13 @@ export class AcfunBackendClient {
         resolve()
       }
 
-      socket.onerror = (event) => {
-        this.emit("error", event)
+      socket.onerror = () => {
+        const error = connectionError()
+        this.emit("error", error)
         if (!settled) {
           settled = true
           this.connectPromise = null
-          reject(new Error(`Cannot connect to acfunlive-backend at ${this.url}`))
+          reject(error)
         }
       }
 
@@ -185,7 +194,7 @@ export class AcfunBackendClient {
         this.emit("close", event)
         if (!settled) {
           settled = true
-          reject(new Error(`Cannot connect to acfunlive-backend at ${this.url}`))
+          reject(connectionError())
         }
       }
 

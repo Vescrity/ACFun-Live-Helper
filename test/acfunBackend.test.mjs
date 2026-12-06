@@ -136,6 +136,18 @@ function testWatchingUserMapping() {
   assert.strictEqual(user.managerType, 1)
 }
 
+async function testConnectionErrorsDoNotExposeInstanceKey() {
+  const address = "ws://127.0.0.1:23000/synthetic-instance-key"
+  const client = new AcfunBackendClient({ url: address, WebSocketImpl: FakeWebSocket })
+  let emitted
+  client.on("error", (error) => { emitted = error })
+  const connected = client.connect()
+  FakeWebSocket.instances.at(-1).onerror(new Error(`Failed to connect to ${address}`))
+  await assert.rejects(connected, (error) => error === emitted && !error.message.includes("synthetic-instance-key"))
+  client.close()
+}
+
 await testRequestResponse()
+await testConnectionErrorsDoNotExposeInstanceKey()
 testDanmuMapping()
 testWatchingUserMapping()
