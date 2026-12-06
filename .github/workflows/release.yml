@@ -173,7 +173,7 @@ jobs:
   # ---------------------------------------------------------------------------
   build-wails:
     name: Wails ${{ matrix.platform }}
-    if: ${{ github.ref_type == 'tag' || github.ref == 'refs/heads/master' || (github.event_name == 'workflow_dispatch' && inputs.with_wails) }}
+    if: ${{ github.ref_type == 'tag' || github.ref == 'refs/heads/master' || github.event_name == 'pull_request' || github.ref == 'refs/heads/ci/modernize' || (github.event_name == 'workflow_dispatch' && inputs.with_wails) }}
     needs: prepare
     runs-on: ${{ matrix.os }}
     strategy:
